@@ -150,6 +150,7 @@ export interface ShoppingItem {
   fromLastWeek?: boolean
   fuer?: string
   eigenesEssen?: boolean
+  eigenesEssenBase?: string
   updatedAt?: string
 }
 

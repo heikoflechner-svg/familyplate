@@ -15,6 +15,8 @@ import {
   WARENGRUPPEN,
   NO_MERGE,
   parseMengeStück,
+  applyEigenesEssenAdjustments,
+  buildEigenesEssenName,
 } from '../lib/shoppingLogic'
 import type { ConsolidatedItem } from '../lib/shoppingLogic'
 import { getRecipeForDish, isFullRecipe, getPersonCountForSlot, getMondayIso, getNextMondayIso, loadMissingRecipes, getMissingPlanEntries, ensureMissingRecipes, fetchFreshMealsData } from '../lib/mealLogic'
@@ -366,16 +368,26 @@ export default function EinkaufScreen({
   // - Preserves erledigt state for matching items (name + tag + slot)
   // - Keeps manual/eigenesEssen items (no gericht) that are not being regenerated
   // - When regeneratedTags is defined, also keeps recipe items for non-selected days
+  // - Rebuilds eigenesEssen marker names from eigenesEssenBase + current profile
   function mergeShoppingList(newItems: ShoppingItem[], oldList: ShoppingItem[], regeneratedTags?: string[]): ShoppingItem[] {
     const keepOld = regeneratedTags
       ? oldList.filter(i => !i.gericht || !i.tag || !regeneratedTags.includes(i.tag))
       : oldList.filter(i => !i.gericht)
+    const effectiveMembers = members.length ? members : DEFAULT_MEMBERS
+    const personIdByName = new Map(effectiveMembers.map(m => [m.name, m.id]))
+    const updatedOld = keepOld.map(item => {
+      if (!item.eigenesEssen || item.erledigt || !item.eigenesEssenBase || !item.fuer) return item
+      const personId = personIdByName.get(item.fuer)
+      if (!personId) return item
+      const newName = buildEigenesEssenName(personId, item.eigenesEssenBase, effectiveMembers)
+      return newName !== item.name ? { ...item, name: newName } : item
+    })
     const newWithState = newItems.map(ni => {
       const old = oldList.find(oi => oi.gericht && ni.gericht &&
         oi.name.toLowerCase() === ni.name.toLowerCase() && oi.tag === ni.tag && oi.slot === ni.slot)
       return old?.erledigt ? { ...ni, erledigt: true } : ni
     })
-    return [...keepOld, ...newWithState]
+    return [...updatedOld, ...newWithState]
   }
 
   // Regenerate list for currently selected days (no picker needed)
@@ -418,25 +430,39 @@ export default function EinkaufScreen({
         }))
       }
 
+      const effectiveMembers = members.length ? members : DEFAULT_MEMBERS
+      const makeGetCount = (plan: WeekPlanEntry[], att: DayAttendance[]) =>
+        (tag: string, slot: import('../lib/state').WochenSlot) =>
+          getPersonCountForSlot(tag, slot, att, effectiveMembers)
+
       if (effectiveCwTags !== null) {
         const cwEntries = effectiveCwTags ? weekPlan.filter(e => effectiveCwTags.includes(e.tag)) : weekPlan
         const covEntries = nwPlan.filter(e => nwCovTags.includes(e.tag))
         await loadInto(cwEntries, thisWeekMeals)
         if (hasNwCov) await loadInto(covEntries, nwMealsStore)
         await onMealsDataChange(thisWeekMeals)
-        const newCwItems = generateShoppingList(
+        const rawCwItems = generateShoppingList(
           weekPlan, thisWeekMeals, effectiveCwTags ?? undefined,
           hasNwCov ? nwPlan : undefined,
           hasNwCov ? nwMealsStore : undefined,
           hasNwCov ? nwCovTags : undefined,
         )
-        onShoppingListChange(mergeShoppingList(newCwItems, shoppingList, effectiveCwTags ?? undefined))
+        const adjCwItems = applyEigenesEssenAdjustments(rawCwItems, weekPlan, effectiveMembers, makeGetCount(weekPlan, attendance))
+        const adjNwCovItems = hasNwCov
+          ? applyEigenesEssenAdjustments(adjCwItems.filter(i => i.nextWeek), nwPlan, effectiveMembers, makeGetCount(nwPlan, nextWeekData?.attendance ?? []))
+          : []
+        const finalCwItems = hasNwCov
+          ? [...adjCwItems.filter(i => !i.nextWeek), ...adjNwCovItems]
+          : adjCwItems
+        onShoppingListChange(mergeShoppingList(finalCwItems, shoppingList, effectiveCwTags ?? undefined))
       }
 
       if (hasNwOwn) {
+        const nwAtt = nextWeekData?.attendance ?? []
         await loadInto(nwPlan.filter(e => nwOwnTags.includes(e.tag)), nwMealsStore)
-        const nwList = generateShoppingList(nwPlan, nwMealsStore, nwOwnTags)
-        await onNextWeekDataChange?.({ shoppingList: mergeShoppingList(nwList, nwShoppingList, nwOwnTags), mealsData: nwMealsStore }, nextWeekStart ?? getNextMondayIso())
+        const rawNwItems = generateShoppingList(nwPlan, nwMealsStore, nwOwnTags)
+        const adjNwItems = applyEigenesEssenAdjustments(rawNwItems, nwPlan, effectiveMembers, makeGetCount(nwPlan, nwAtt))
+        await onNextWeekDataChange?.({ shoppingList: mergeShoppingList(adjNwItems, nwShoppingList, nwOwnTags), mealsData: nwMealsStore }, nextWeekStart ?? getNextMondayIso())
       }
     } finally {
       setGenerating(false)

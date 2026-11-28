@@ -522,3 +522,83 @@ export function groupByLaden(
 
   return result
 }
+
+// ─── Eigenes-Essen-Helpers ─────────────────────────────────────────────────
+
+const ALLERGEN_LABEL: Record<string, string> = {
+  'Gluten': 'glutenfrei', 'Laktose': 'laktosefrei', 'Milcheiweiß': 'milchfrei',
+  'Eier': 'eierfrei', 'Erdnüsse': 'erdnussfrei', 'Nüsse': 'nussfrei',
+  'Soja': 'sojafrei', 'Fisch': 'fischfrei', 'Sellerie': 'selleriefrei',
+  'Senf': 'senffrei', 'Sesam': 'sesamfrei', 'Lupinen': 'lupinenfrei',
+  'Sulfite': 'sulfitfrei',
+}
+
+function allergenToLabel(a: string): string {
+  return ALLERGEN_LABEL[a] ?? `ohne ${a}`
+}
+
+export function buildEigenesEssenName(
+  personId: string,
+  text: string,
+  members: { id: string; allergien?: string[] }[],
+): string {
+  if (!text.trim()) return text
+  const member = members.find(m => m.id === personId)
+  const allergien = member?.allergien ?? []
+  if (!allergien.length) return text
+  const textLower = text.toLowerCase()
+  const missing = allergien.filter(a => {
+    const label = allergenToLabel(a).toLowerCase()
+    return !textLower.includes(label) && !textLower.includes(`ohne ${a.toLowerCase()}`)
+  })
+  if (!missing.length) return text
+  return `${text} – ${missing.map(allergenToLabel).join(', ')}`
+}
+
+function applyRatioToMenge(menge: string, ratio: number): string {
+  const m = menge.trim()
+  const match = m.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/)
+  if (!match) return m
+  const val = parseFloat(match[1].replace(',', '.'))
+  if (!val) return m
+  const newVal = Math.round(val * ratio * 10) / 10
+  const formatted = Number.isInteger(newVal) ? String(newVal) : String(newVal)
+  return match[2] ? formatted + ' ' + match[2] : formatted
+}
+
+export function applyEigenesEssenAdjustments(
+  items: ShoppingItem[],
+  weekPlan: WeekPlanEntry[],
+  members: { id: string; name: string }[],
+  getSlotPersonCount: (tag: string, slot: WochenSlot) => number,
+): ShoppingItem[] {
+  if (!members.length) return items
+  let result = items
+  for (const entry of weekPlan) {
+    if (!entry.eigenesEssen) continue
+    const eigenPersonIds = Object.entries(entry.eigenesEssen)
+      .filter(([, text]) => text !== '' && text != null)
+      .map(([id]) => id)
+    if (!eigenPersonIds.length) continue
+    const eigenPersonNames = new Set(eigenPersonIds.map(id => members.find(m => m.id === id)?.name ?? id))
+    // Remove fuer-items for eigenesEssen persons
+    result = result.filter(item => {
+      if (!item.fuer || item.eigenesEssen) return true
+      if (item.tag !== entry.tag || item.slot !== entry.slot) return true
+      return !eigenPersonNames.has(item.fuer)
+    })
+    // Scale shared items proportionally
+    const totalCount = getSlotPersonCount(entry.tag, entry.slot as WochenSlot)
+    const newEff = Math.max(1, totalCount - eigenPersonIds.length)
+    if (newEff !== totalCount && totalCount > 0) {
+      const ratio = newEff / totalCount
+      result = result.map(item => {
+        if (item.tag !== entry.tag || item.slot !== entry.slot) return item
+        if (item.fuer || item.eigenesEssen || item.erledigt) return item
+        const newMenge = applyRatioToMenge(item.menge, ratio)
+        return newMenge !== item.menge ? { ...item, menge: newMenge } : item
+      })
+    }
+  }
+  return result
+}
