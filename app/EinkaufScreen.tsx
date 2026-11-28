@@ -447,9 +447,9 @@ export default function EinkaufScreen({
           hasNwCov ? nwMealsStore : undefined,
           hasNwCov ? nwCovTags : undefined,
         )
-        const adjCwItems = applyEigenesEssenAdjustments(rawCwItems, weekPlan, effectiveMembers, makeGetCount(weekPlan, attendance))
+        const adjCwItems = applyEigenesEssenAdjustments(rawCwItems, weekPlan, thisWeekMeals, effectiveMembers, makeGetCount(weekPlan, attendance))
         const adjNwCovItems = hasNwCov
-          ? applyEigenesEssenAdjustments(adjCwItems.filter(i => i.nextWeek), nwPlan, effectiveMembers, makeGetCount(nwPlan, nextWeekData?.attendance ?? []))
+          ? applyEigenesEssenAdjustments(adjCwItems.filter(i => i.nextWeek), nwPlan, nwMealsStore, effectiveMembers, makeGetCount(nwPlan, nextWeekData?.attendance ?? []))
           : []
         const finalCwItems = hasNwCov
           ? [...adjCwItems.filter(i => !i.nextWeek), ...adjNwCovItems]
@@ -461,7 +461,7 @@ export default function EinkaufScreen({
         const nwAtt = nextWeekData?.attendance ?? []
         await loadInto(nwPlan.filter(e => nwOwnTags.includes(e.tag)), nwMealsStore)
         const rawNwItems = generateShoppingList(nwPlan, nwMealsStore, nwOwnTags)
-        const adjNwItems = applyEigenesEssenAdjustments(rawNwItems, nwPlan, effectiveMembers, makeGetCount(nwPlan, nwAtt))
+        const adjNwItems = applyEigenesEssenAdjustments(rawNwItems, nwPlan, nwMealsStore, effectiveMembers, makeGetCount(nwPlan, nwAtt))
         await onNextWeekDataChange?.({ shoppingList: mergeShoppingList(adjNwItems, nwShoppingList, nwOwnTags), mealsData: nwMealsStore }, nextWeekStart ?? getNextMondayIso())
       }
     } finally {

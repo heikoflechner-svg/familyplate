@@ -566,39 +566,166 @@ function applyRatioToMenge(menge: string, ratio: number): string {
   return match[2] ? formatted + ' ' + match[2] : formatted
 }
 
+// Strips allergen-free suffixes/prefixes to find the base ingredient name for pairing.
+// Handles: "Noun glutenfrei", "glutenfreie Noun", "Noun (glutenfrei)", "Noun ohne X".
+function allergenBaseNameForPairing(name: string): string {
+  const freePattern = Object.values(ALLERGEN_LABEL).join('|')
+  let n = name.trim()
+  n = n.replace(new RegExp(`\\s*\\((${freePattern}|ohne\\s+\\S+)[^)]*\\)`, 'gi'), '').trim()
+  n = n.replace(new RegExp(`^(${freePattern})(e[rsmen]?\\s)`, 'gi'), '').trim()
+  n = n.replace(new RegExp(`\\s+(${freePattern})\\s*$`, 'gi'), '').trim()
+  n = n.replace(/\s+ohne\s+\S+\s*$/gi, '').trim()
+  return n.toLowerCase()
+}
+
+// Rounds shopping quantities to practical values: g/ml → 5 (< 100) or 10 (≥ 100),
+// EL/TL → 0.5, Stück → whole ≥ 1, everything else → 0.5.
+function roundShoppingMenge(menge: string): string {
+  const m = menge.trim()
+  const match = m.match(/^(\d+(?:[.,]\d+)?)\s*(.*)$/)
+  if (!match) return m
+  const val = parseFloat(match[1].replace(',', '.'))
+  if (!isFinite(val) || val <= 0) return m
+  const unitRaw = match[2].trim()
+  const unit = unitRaw.toLowerCase()
+  let rounded: number
+  if (unit === 'g' || unit === 'gr') {
+    rounded = val < 100 ? Math.max(5, Math.round(val / 5) * 5) : Math.max(10, Math.round(val / 10) * 10)
+  } else if (unit === 'ml') {
+    rounded = val < 100 ? Math.max(5, Math.round(val / 5) * 5) : Math.max(10, Math.round(val / 10) * 10)
+  } else if (unit === 'el' || unit === 'tl') {
+    rounded = Math.max(0.5, Math.round(val * 2) / 2)
+  } else if (unit === 'stück' || unit === 'stk' || unit === 'stk.') {
+    rounded = Math.max(1, Math.round(val))
+  } else {
+    rounded = Math.max(0.5, Math.round(val * 2) / 2)
+  }
+  const str = Number.isInteger(rounded) ? String(rounded) : String(rounded).replace('.', ',')
+  return unitRaw ? `${str} ${unitRaw}` : str
+}
+
+/**
+ * Generates shopping items for one plan entry, scaled for the actual number of eaters.
+ * - Unpaired shared items: scaled by effectivePersons / rezept.personenAnzahl
+ * - Allergen-paired base items (those with a fuer-substitute in the recipe): NOT scaled
+ * - fuer-items for eigenesEssen persons: omitted
+ * - Rounding applied for shopping display
+ */
+export function generateScaledItemsForEntry(
+  entry: WeekPlanEntry,
+  mealsData: Record<string, Rezept>,
+  effectivePersons: number,
+  eigenesEssenPersonNames: Set<string>,
+  nextWeek = false,
+): ShoppingItem[] {
+  if (entry.zutatenschonDa) return []
+  const rezept = getMeal(mealsData, entry.tag, entry.slot, entry.gericht)
+  if (!rezept) return []
+  const personenAnzahl = rezept.personenAnzahl && rezept.personenAnzahl > 0 ? rezept.personenAnzahl : null
+  const scale = personenAnzahl !== null ? effectivePersons / personenAnzahl : 1
+  const bought = entry.zutatenSchonGekauft?.length
+    ? new Set(entry.zutatenSchonGekauft.map(n => n.toLowerCase()))
+    : null
+  // Identify paired base ingredient names (base items whose allergen-free substitute exists as a fuer-item)
+  const pairedBaseKeys = new Set<string>()
+  for (const z of rezept.zutaten) {
+    if (!z.fuer) continue
+    const key = z.ersetzt ? z.ersetzt.toLowerCase() : allergenBaseNameForPairing(z.name)
+    if (key) pairedBaseKeys.add(key)
+  }
+  const items: ShoppingItem[] = []
+  const seen = new Set<string>()
+  for (const zutat of rezept.zutaten) {
+    if (zutat.typ === 'grundvorrat') continue
+    if (isWaterIngredient(zutat.name)) continue
+    const key = zutat.name.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    if (zutat.fuer && eigenesEssenPersonNames.has(zutat.fuer)) continue
+    let scaledMenge = zutat.menge
+    if (!zutat.fuer && scale !== 1) {
+      const isPaired = pairedBaseKeys.has(allergenBaseNameForPairing(zutat.name)) || pairedBaseKeys.has(key)
+      if (!isPaired) scaledMenge = applyRatioToMenge(zutat.menge, scale)
+    }
+    scaledMenge = roundShoppingMenge(scaledMenge)
+    items.push({
+      id: randomId(),
+      name: zutat.name,
+      menge: scaledMenge,
+      kategorie: KATEGORIE_MAP[zutat.typ] ?? 'Sonstiges',
+      erledigt: bought?.has(key) ?? false,
+      tag: entry.tag,
+      slot: entry.slot,
+      gericht: entry.gericht,
+      ...(nextWeek ? { nextWeek: true } : {}),
+      ...(zutat.fuer ? { fuer: zutat.fuer } : {}),
+    })
+  }
+  // Fallback for older recipes without fuer-markierung
+  const hasFuerMarkierung = rezept.zutaten.some(z => z.fuer)
+  if (!hasFuerMarkierung && rezept.zutaten.length > 0) {
+    for (const ersatz of (rezept.ersetzteZutaten ?? [])) {
+      const ersatzKey = ersatz.toLowerCase()
+      if (seen.has(ersatzKey)) continue
+      items.push({
+        id: randomId(), name: ersatz, menge: '', kategorie: 'Ersatz-Zutat',
+        erledigt: bought?.has(ersatzKey) ?? false,
+        tag: entry.tag, slot: entry.slot, gericht: entry.gericht,
+        ...(nextWeek ? { nextWeek: true } : {}),
+      })
+    }
+  }
+  return items
+}
+
+/**
+ * Regenerates shopping items for all plan entries that have items in the list,
+ * scaling quantities from the recipe to the actual effective person count
+ * (attendance minus eigenesEssen persons).
+ * Paired allergen-base items are never scaled (Normalmenge bleibt).
+ * Erledigt state is carried over by name matching.
+ */
 export function applyEigenesEssenAdjustments(
   items: ShoppingItem[],
   weekPlan: WeekPlanEntry[],
+  mealsData: Record<string, Rezept>,
   members: { id: string; name: string }[],
   getSlotPersonCount: (tag: string, slot: WochenSlot) => number,
 ): ShoppingItem[] {
   if (!members.length) return items
   let result = items
   for (const entry of weekPlan) {
-    if (!entry.eigenesEssen) continue
-    const eigenPersonIds = Object.entries(entry.eigenesEssen)
-      .filter(([, text]) => text !== '' && text != null)
-      .map(([id]) => id)
-    if (!eigenPersonIds.length) continue
+    // Only process slots that already have items in the list
+    const sampleItem = result.find(i =>
+      i.tag === entry.tag && i.slot === entry.slot && i.gericht === entry.gericht && !i.eigenesEssen
+    )
+    if (!sampleItem) continue
+    const rezept = getMeal(mealsData, entry.tag, entry.slot, entry.gericht)
+    if (!rezept || entry.zutatenschonDa) continue
+    const isNextWeek = Boolean(sampleItem.nextWeek)
+    const totalCount = getSlotPersonCount(entry.tag, entry.slot)
+    const eigenPersonIds = entry.eigenesEssen
+      ? Object.entries(entry.eigenesEssen).filter(([, t]) => t !== '' && t != null).map(([id]) => id)
+      : []
+    const effectivePersons = Math.max(1, totalCount - eigenPersonIds.length)
+    const personenAnzahl = rezept.personenAnzahl && rezept.personenAnzahl > 0 ? rezept.personenAnzahl : null
+    // Skip if no eigenesEssen and attendance already matches recipe (no scaling needed)
+    if (eigenPersonIds.length === 0 && (personenAnzahl === null || effectivePersons === personenAnzahl)) continue
     const eigenPersonNames = new Set(eigenPersonIds.map(id => members.find(m => m.id === id)?.name ?? id))
-    // Remove fuer-items for eigenesEssen persons
-    result = result.filter(item => {
-      if (!item.fuer || item.eigenesEssen) return true
-      if (item.tag !== entry.tag || item.slot !== entry.slot) return true
-      return !eigenPersonNames.has(item.fuer)
-    })
-    // Scale shared items proportionally
-    const totalCount = getSlotPersonCount(entry.tag, entry.slot as WochenSlot)
-    const newEff = Math.max(1, totalCount - eigenPersonIds.length)
-    if (newEff !== totalCount && totalCount > 0) {
-      const ratio = newEff / totalCount
-      result = result.map(item => {
-        if (item.tag !== entry.tag || item.slot !== entry.slot) return item
-        if (item.fuer || item.eigenesEssen || item.erledigt) return item
-        const newMenge = applyRatioToMenge(item.menge, ratio)
-        return newMenge !== item.menge ? { ...item, menge: newMenge } : item
-      })
-    }
+    // Collect erledigt keys before removing (to restore state on new items)
+    const erledigtKeys = new Set(
+      result
+        .filter(i => i.tag === entry.tag && i.slot === entry.slot && i.gericht === entry.gericht && i.erledigt)
+        .map(i => i.name.toLowerCase())
+    )
+    // Remove all dish items for this slot (erledigt items re-added below)
+    result = result.filter(i =>
+      i.tag !== entry.tag || i.slot !== entry.slot || i.gericht !== entry.gericht || i.eigenesEssen === true
+    )
+    const newItems = generateScaledItemsForEntry(entry, mealsData, effectivePersons, eigenPersonNames, isNextWeek)
+    result = [...result, ...newItems.map(ni =>
+      erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni
+    )]
   }
   return result
 }
