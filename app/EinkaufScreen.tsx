@@ -1036,8 +1036,8 @@ function ItemRow({ item, onToggle, onRemove, schonDa }: { item: ShoppingItem; on
         {item.name}
         {item.menge && <span style={{ fontSize: 11, color: '#aaa', marginLeft: 5 }}>({item.menge})</span>}
         {isFuer && !item.erledigt && (
-          <span style={{ fontSize: 10, background: '#FFF3CD', color: '#856404', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' }}>
-            ⚠️ {!item.gericht && item.tag ? `${item.tag.slice(0, 2)} ${item.slot ?? ''} · ` : ''}für {item.fuer}
+          <span style={{ fontSize: 10, background: item.eigenesEssen ? '#E1F5EE' : '#FFF3CD', color: item.eigenesEssen ? '#0F6E56' : '#856404', borderRadius: 4, padding: '1px 5px', marginLeft: 6, whiteSpace: 'nowrap' }}>
+            {item.eigenesEssen ? '🙋' : '⚠️'} {!item.eigenesEssen && !item.gericht && item.tag ? `${item.tag.slice(0, 2)} ${item.slot ?? ''} · ` : ''}für {item.fuer}
           </span>
         )}
         {schonDa && !item.erledigt && (

@@ -1181,6 +1181,7 @@ export default function WocheScreen({
 
   function applyNwManualDish(tag: string, slot: WochenSlot, name: string, typ?: 'leicht' | 'normal') {
     if (!name.trim() || !onNextWeekDataChange || !nextWeekData?.plan) return
+    const isConfirmed = nextWeekData.planConfirmed ?? false
     const bookEntry = rezeptbuchEntries.length ? findInRezeptbuch(name.trim(), rezeptbuchEntries) : undefined
     if (bookEntry) {
       const bookRezept: Rezept = { ...bookEntry.rezept, quelle: 'rezeptbuch' }
@@ -1189,11 +1190,18 @@ export default function WocheScreen({
       setPendingBookConfirm({
         bookEntry,
         onConfirmWithBook: () => {
+          const oldEntry = nextWeekData.plan!.find(e => e.tag === tag && e.slot === slot)
           const newPlan = nextWeekData.plan!.map(e =>
             e.tag === tag && e.slot === slot ? { ...e, gericht: bookName, emoji: bookEntry.rezept.emoji ?? '🍽️', quelle: 'manuell', ...(typ ? { mahlzeitTyp: typ } : {}) } : e
           )
           const newMeals = { ...(nextWeekData.mealsData ?? {}), [bookName]: bookRezept, [mealsKey(tag, slot)]: { ...bookRezept, fuerGericht: bookName } }
-          void onNextWeekDataChange({ plan: newPlan, mealsData: newMeals }, nextMonday)
+          const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMeals }
+          if (isConfirmed && oldEntry && oldEntry.gericht !== bookName) {
+            const { list: withoutOld } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot, oldEntry.gericht, false)
+            const updatedEntry = { ...oldEntry, gericht: bookName, emoji: bookEntry.rezept.emoji ?? '🍽️', quelle: 'manuell' as const }
+            toSave.shoppingList = [...withoutOld, ...generateItemsForEntry(updatedEntry, { [bookName]: bookRezept }, false)]
+          }
+          void onNextWeekDataChange(toSave, nextMonday)
           setNwEditMealKey(null); setNwMealSubMode(null); setNwManualDish(''); setNwManualDishTyp(null); setPendingBookConfirm(null)
         },
         onConfirmWithRemy: () => {
@@ -1206,7 +1214,12 @@ export default function WocheScreen({
             const { [mealsKey(tag, slot)]: _dropped, ...rest } = newMealsData
             newMealsData = rest
           }
-          void onNextWeekDataChange({ plan: newPlan, mealsData: newMealsData }, nextMonday)
+          const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMealsData }
+          if (isConfirmed && oldEntry && oldEntry.gericht !== name.trim()) {
+            const { list } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot, oldEntry.gericht, false)
+            toSave.shoppingList = list
+          }
+          void onNextWeekDataChange(toSave, nextMonday)
           setNwEditMealKey(null); setNwMealSubMode(null); setNwManualDish(''); setNwManualDishTyp(null); setPendingBookConfirm(null)
         },
       })
@@ -1222,7 +1235,12 @@ export default function WocheScreen({
       const { [mealsKey(tag, slot)]: _dropped, ...rest } = newMealsData
       newMealsData = rest
     }
-    void onNextWeekDataChange({ plan: newPlan, mealsData: newMealsData }, nextMonday)
+    const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMealsData }
+    if (isConfirmed && oldEntry && oldEntry.gericht !== name.trim()) {
+      const { list } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot, oldEntry.gericht, false)
+      toSave.shoppingList = list
+    }
+    void onNextWeekDataChange(toSave, nextMonday)
     setNwEditMealKey(null)
     setNwMealSubMode(null)
     setNwManualDish('')
@@ -1281,7 +1299,12 @@ export default function WocheScreen({
       const { [mealsKey(tag, slot)]: _dropped, ...rest } = newMealsData
       newMealsData = rest
     }
-    void onNextWeekDataChange({ plan: newPlan, mealsData: newMealsData }, nextMonday)
+    const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMealsData }
+    if ((nextWeekData.planConfirmed ?? false) && oldEntry && oldEntry.gericht !== name) {
+      const { list } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot, oldEntry.gericht, false)
+      toSave.shoppingList = list
+    }
+    void onNextWeekDataChange(toSave, nextMonday)
     setNwEditMealKey(null)
     setNwMealSubMode(null)
   }
@@ -3419,7 +3442,12 @@ export default function WocheScreen({
       const newMealsData = { ...(nextWeekData.mealsData ?? {}) }
       delete newMealsData[mealsKey(tag, slot)]
       const nextMonday = nextWeekStart ?? getNextMondayIso()
-      await onNextWeekDataChange({ plan: newPlan, mealsData: newMealsData }, nextMonday)
+      const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMealsData }
+      if (nextWeekData.planConfirmed ?? false) {
+        const { list } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot, entry.gericht, false)
+        toSave.shoppingList = list
+      }
+      await onNextWeekDataChange(toSave, nextMonday)
     } else {
       const nwFuerChef = getWochenchef('nw') || getOrgOrAdmin()
       if (!nwFuerChef) { console.warn('[proposal] NW-Chef unbekannt – entfernen-Proposal ignoriert'); setNwRemoveConfirmKey(null); return }
@@ -3454,7 +3482,16 @@ export default function WocheScreen({
       if (dstRezept) nwMealsData[mealsKey(srcTag, srcSlot)] = dstRezept
     }
     const nextMonday = nextWeekStart ?? getNextMondayIso()
-    await onNextWeekDataChange({ plan: newNwPlan, mealsData: nwMealsData }, nextMonday)
+    const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newNwPlan, mealsData: nwMealsData }
+    if (nextWeekData.planConfirmed ?? false) {
+      const currentList = nextWeekData.shoppingList ?? []
+      if (existingDst) {
+        toSave.shoppingList = swapShoppingItemsTags(currentList, srcTag, srcSlot, srcEntry.gericht, dstTag, dstSlot, existingDst.gericht)
+      } else {
+        toSave.shoppingList = moveShoppingItemsForDish(currentList, srcTag, srcSlot, srcEntry.gericht, false, dstTag, dstSlot, false)
+      }
+    }
+    await onNextWeekDataChange(toSave, nextMonday)
     setNwMoveSource(null)
     setNwMovePendingTarget(null)
   }
@@ -6039,8 +6076,16 @@ export default function WocheScreen({
                                               applyFn: (sel) => {
                                                 if (!onNextWeekDataChange || !nextWeekData?.plan) return
                                                 const nextMonday = nextWeekStart ?? getNextMondayIso()
+                                                const oldE = nextWeekData.plan.find(p => p.tag === tag && p.slot === slot)
                                                 const newPlan = nextWeekData.plan.map(p => p.tag === tag && p.slot === slot ? { ...p, gericht: sel.gericht, emoji: sel.emoji, minuten: sel.minuten, quelle: 'rezeptbuch' } : p)
-                                                void onNextWeekDataChange({ plan: newPlan, mealsData: { ...(nextWeekData.mealsData ?? {}), [sel.gericht]: sel.rezept, [mealsKey(tag, slot as 'Mittag' | 'Abend')]: sel.rezept } }, nextMonday)
+                                                const newMeals = { ...(nextWeekData.mealsData ?? {}), [sel.gericht]: sel.rezept, [mealsKey(tag, slot as 'Mittag' | 'Abend')]: sel.rezept }
+                                                const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: newMeals }
+                                                if ((nextWeekData.planConfirmed ?? false) && oldE && oldE.gericht !== sel.gericht) {
+                                                  const { list: withoutOld } = removeShoppingItemsForDish(nextWeekData.shoppingList ?? [], tag, slot as 'Mittag' | 'Abend', oldE.gericht, false)
+                                                  const newEntry = { ...oldE, gericht: sel.gericht, emoji: sel.emoji }
+                                                  toSave.shoppingList = [...withoutOld, ...generateItemsForEntry(newEntry, { [sel.gericht]: sel.rezept }, false)]
+                                                }
+                                                void onNextWeekDataChange(toSave, nextMonday)
                                                 setNwEditMealKey(null); setNwMealSubMode(null); setNwManualDish('')
                                               },
                                             }),
