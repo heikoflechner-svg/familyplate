@@ -2650,6 +2650,17 @@ export default function WocheScreen({
     return { list: result, changed }
   }
 
+  function buildEigenesEssenName(personId: string, text: string): string {
+    if (!text.trim()) return text
+    const member = (members.length ? members : DEFAULT_MEMBERS).find(m => m.id === personId)
+    const allergien = member?.allergien ?? []
+    if (!allergien.length) return text
+    const textLower = text.toLowerCase()
+    const missing = allergien.filter(a => !textLower.includes(a.toLowerCase()))
+    if (!missing.length) return text
+    return `${text} – ${missing.join(', ')}`
+  }
+
   function applyNwEigen(tag: string, slot: WochenSlot, personId: string, text: string) {
     if (!onNextWeekDataChange || !nextWeekData?.plan) return
     const e = nextWeekData.plan.find(e => e.tag === tag && e.slot === slot)
@@ -2681,7 +2692,7 @@ export default function WocheScreen({
     )
     if (adjChanged) { nwList = adjusted; nwListChanged = true }
     if (text) {
-      nwList = [...nwList, { id: crypto.randomUUID(), name: text, menge: '1',
+      nwList = [...nwList, { id: crypto.randomUUID(), name: buildEigenesEssenName(personId, text), menge: '1',
         kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true }]
       nwListChanged = true
     }
@@ -2748,7 +2759,7 @@ export default function WocheScreen({
       )
       if (changed) sl = adjusted
       if (text) {
-        sl = [...sl, { id: crypto.randomUUID(), name: text, menge: '1',
+        sl = [...sl, { id: crypto.randomUUID(), name: buildEigenesEssenName(personId, text), menge: '1',
           kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true }]
       }
       if (sl !== shoppingList) await onShoppingListChange(sl)
