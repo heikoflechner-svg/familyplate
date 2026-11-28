@@ -400,11 +400,19 @@ export default function EinkaufScreen({
       const cwTags = allBarDays.filter(bd => !bd.isNw && selectedDates.has(bd.isoDate)).map(bd => bd.tag)
       const nwCovTags = allBarDays.filter(bd => bd.isNw && selectedDates.has(bd.isoDate) && nwCoverageSet.has(bd.tag)).map(bd => bd.tag)
       const nwOwnTags = allBarDays.filter(bd => bd.isNw && selectedDates.has(bd.isoDate) && !nwCoverageSet.has(bd.tag)).map(bd => bd.tag)
+      const allNwOwnTags = WOCHENTAGE.filter(d => nwPlan.some(e => e.tag === d) && !nwCoverageSet.has(d))
 
       const hasCw = cwTags.length > 0
       const hasNwCov = nwCovTags.length > 0
       const hasNwOwn = nwOwnTags.length > 0
       const hasAny = hasCw || hasNwCov || hasNwOwn
+
+      console.info('[listeAktualisieren] start', {
+        cwTags, nwCovTags, nwOwnTags, allNwOwnTags,
+        hasCw, hasNwCov, hasNwOwn, effectiveCwTags: hasAny && !hasCw && !hasNwCov ? null : (hasCw ? cwTags : undefined),
+        nwConfirmed, nwPlanLength: nwPlan.length,
+        selectedDates: [...selectedDates],
+      })
 
       // Nothing selected → regenerate all current-week planned days
       const effectiveCwTags = hasAny && !hasCw && !hasNwCov ? null : (hasCw ? cwTags : undefined)
@@ -457,12 +465,21 @@ export default function EinkaufScreen({
         onShoppingListChange(mergeShoppingList(finalCwItems, shoppingList, effectiveCwTags ?? undefined))
       }
 
-      if (hasNwOwn) {
+      if (allNwOwnTags.length > 0 && nwConfirmed && onNextWeekDataChange) {
         const nwAtt = nextWeekData?.attendance ?? []
-        await loadInto(nwPlan.filter(e => nwOwnTags.includes(e.tag)), nwMealsStore)
-        const rawNwItems = generateShoppingList(nwPlan, nwMealsStore, nwOwnTags)
+        await loadInto(nwPlan.filter(e => allNwOwnTags.includes(e.tag)), nwMealsStore)
+        const rawNwItems = generateShoppingList(nwPlan, nwMealsStore, allNwOwnTags)
+        console.info('[listeAktualisieren] NW-eigen', {
+          woche: 'NW', allNwOwnTags,
+          nwPlanGerichte: nwPlan.filter(e => allNwOwnTags.includes(e.tag)).map(e => `${e.tag} ${e.slot}: ${e.gericht}`),
+          rawItemCount: rawNwItems.length,
+        })
         const adjNwItems = applyEigenesEssenAdjustments(rawNwItems, nwPlan, nwMealsStore, effectiveMembers, makeGetCount(nwPlan, nwAtt))
-        await onNextWeekDataChange?.({ shoppingList: mergeShoppingList(adjNwItems, nwShoppingList, nwOwnTags), mealsData: nwMealsStore }, nextWeekStart ?? getNextMondayIso())
+        console.info('[listeAktualisieren] NW-eigen adj', {
+          adjItemCount: adjNwItems.length,
+          sample: adjNwItems.slice(0, 5).map(i => `${i.gericht} ${i.name}: ${i.menge}`),
+        })
+        await onNextWeekDataChange({ shoppingList: mergeShoppingList(adjNwItems, nwShoppingList, allNwOwnTags), mealsData: nwMealsStore }, nextWeekStart ?? getNextMondayIso())
       }
     } finally {
       setGenerating(false)

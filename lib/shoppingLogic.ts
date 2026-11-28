@@ -623,6 +623,10 @@ export function generateScaledItemsForEntry(
   if (!rezept) return []
   const personenAnzahl = rezept.personenAnzahl && rezept.personenAnzahl > 0 ? rezept.personenAnzahl : null
   const scale = personenAnzahl !== null ? effectivePersons / personenAnzahl : 1
+  console.info('[listeAktualisieren]', entry.tag, entry.slot, entry.gericht, {
+    effectivePersons, personenAnzahl, scale: Math.round(scale * 100) / 100,
+    eigenesEssenPersonNames: [...eigenesEssenPersonNames],
+  })
   const bought = entry.zutatenSchonGekauft?.length
     ? new Set(entry.zutatenSchonGekauft.map(n => n.toLowerCase()))
     : null
@@ -647,7 +651,9 @@ export function generateScaledItemsForEntry(
       const isPaired = pairedBaseKeys.has(allergenBaseNameForPairing(zutat.name)) || pairedBaseKeys.has(key)
       if (!isPaired) scaledMenge = applyRatioToMenge(zutat.menge, scale)
     }
+    const scaledVorRund = scaledMenge
     scaledMenge = roundShoppingMenge(scaledMenge)
+    console.info('[listeAktualisieren/item]', zutat.name, zutat.menge, '→', scaledVorRund, '→', scaledMenge)
     items.push({
       id: randomId(),
       name: zutat.name,

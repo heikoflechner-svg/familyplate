@@ -2,7 +2,7 @@
 import { useState, useEffect, useRef, useMemo } from 'react'
 import { generateWeekPlan, getRemySuggestions, generateRecipe, getRecipeForDish, rescaleRecipeLocally, findInRezeptbuch, normalizeForMatch, adjustRecipe, loadMissingRecipes, getPersonCountForSlot, saveLastDishes, isFullRecipe, getLastRecipeErrorCode, getMondayIso, getNextMondayIso, applySwap, checkAllergiesForSwap, checkFreshnessWarning, loadHistoryDishes, fetchFreshMealsData, saveMealsDataOnly, mergeRecipeToDb } from '../lib/mealLogic'
 import { checkAllergens, formatAllergenWarningsCard } from '../lib/allergenCheck'
-import { rescaleShoppingListMengen, rewriteShoppingItemsForDish, swapShoppingItemsTags, generateShoppingList, removeShoppingItemsForDish, moveShoppingItemsForDish, generateItemsForEntry, computeNextWeekCoverage, buildEigenesEssenName } from '../lib/shoppingLogic'
+import { rescaleShoppingListMengen, rewriteShoppingItemsForDish, swapShoppingItemsTags, generateShoppingList, removeShoppingItemsForDish, moveShoppingItemsForDish, generateItemsForEntry, computeNextWeekCoverage, buildEigenesEssenName, generateScaledItemsForEntry } from '../lib/shoppingLogic'
 import { getFreezerListString, getPantryListString, addFreezerItem, deleteFreezerItem, addPantryItem } from '../lib/freezerLogic'
 import { buildFamilyPrompt, buildMemberCfg, DEFAULT_MEMBERS, buildErnährungsHinweis } from '../lib/familyLogic'
 import type { WeekPlanEntry, Rezept, FreezerItem, PantryItem, Wish, Chef, WochenSlot, FamilyMember, DayAttendance, ChangeProposal, ShoppingItem, RemyVorschlag, NextWeekData, NextWeekWish, PlanSettings, TagMahlzeitenKonfig, RezeptbuchEntry, ErnährungsVorgabe } from '../lib/state'
@@ -571,6 +571,24 @@ export default function WocheScreen({
       result[k] = typeof v === 'string' ? v : ''
     }
     return result
+  }
+
+  function rebuildEntryItemsFor(
+    entry: WeekPlanEntry,
+    mealsData: Record<string, Rezept>,
+    att: DayAttendance[],
+    mbs: FamilyMember[],
+    nextWeek: boolean,
+  ): ShoppingItem[] {
+    const totalCount = Math.max(1, getPersonCountForSlot(entry.tag, entry.slot, att, mbs))
+    const eigenNorm = normalizeEigenesEssen(entry.eigenesEssen)
+    const eigenPersonIds = Object.entries(eigenNorm)
+      .filter(([, t]) => t !== '' && t != null).map(([id]) => id)
+    const resteIds = Object.keys(entry.resteEsser ?? {})
+    const allExcludedIds = [...new Set([...eigenPersonIds, ...resteIds])]
+    const effectivePersons = Math.max(1, totalCount - allExcludedIds.length)
+    const eigenPersonNames = new Set(allExcludedIds.map(id => mbs.find(m => m.id === id)?.name ?? id))
+    return generateScaledItemsForEntry(entry, mealsData, effectivePersons, eigenPersonNames, nextWeek)
   }
 
   function getErsetzteFromZutaten(
@@ -1559,18 +1577,18 @@ export default function WocheScreen({
       const e = weekPlan.find(e => e.tag === tag && e.slot === slot)
       if (e) {
         const mbs = members.length ? members : DEFAULT_MEMBERS
-        const oldTotal = Math.max(1, getPersonCountForSlot(tag, slot, attendance, mbs))
-        const newTotal = Math.max(1, getPersonCountForSlot(tag, slot, newAttendance, mbs))
-        const excl = Object.keys({ ...normalizeEigenesEssen(e.eigenesEssen), ...(e.resteEsser ?? {}) }).length
-        const oldEff = Math.max(1, oldTotal - excl)
-        const newEff = Math.max(1, newTotal - excl)
-        if (oldEff !== newEff) {
-          const personName = personNames[chef] ?? chef
-          const rezept = getMeal(mealsData, tag, slot, e.gericht)
-          const { list: adjusted, changed } = adjustPersonSlotChange(
-            { list: shoppingList, tag, slot, personName, oldEff, newEff, removing, rezept, gericht: e.gericht }
+        const anyModifiable = shoppingList.some(i => i.tag === tag && i.slot === slot && !i.erledigt && !i.eigenesEssen)
+        if (anyModifiable) {
+          const erledigtKeys = new Set(
+            shoppingList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+                       .map(i => i.name.toLowerCase())
           )
-          if (changed) await onShoppingListChange(adjusted)
+          let newSl = shoppingList.filter(i =>
+            !(i.tag === tag && i.slot === slot && i.gericht === e.gericht && !i.erledigt && !i.eigenesEssen)
+          )
+          const newItems = rebuildEntryItemsFor(e, mealsData, newAttendance, mbs, false)
+          newSl = [...newSl, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
+          await onShoppingListChange(newSl)
         }
       }
     }
@@ -1604,18 +1622,19 @@ export default function WocheScreen({
       const e = nextWeekData?.plan?.find(e => e.tag === tag && e.slot === slot)
       if (e) {
         const mbs = members.length ? members : DEFAULT_MEMBERS
-        const oldTotal = Math.max(1, getPersonCountForSlot(tag, slot, days, mbs))
-        const newTotal = Math.max(1, getPersonCountForSlot(tag, slot, newAttendance, mbs))
-        const excl = Object.keys({ ...normalizeEigenesEssen(e.eigenesEssen), ...(e.resteEsser ?? {}) }).length
-        const oldEff = Math.max(1, oldTotal - excl)
-        const newEff = Math.max(1, newTotal - excl)
-        if (oldEff !== newEff) {
-          const personName = personNames[chef] ?? chef
-          const rezept = getMeal(nextWeekData.mealsData ?? {}, tag, slot, e.gericht)
-          const { list: adjusted, changed } = adjustPersonSlotChange(
-            { list: nextWeekData.shoppingList ?? [], tag, slot, personName, oldEff, newEff, removing, rezept, gericht: e.gericht }
+        const nwList = nextWeekData.shoppingList ?? []
+        const anyModifiable = nwList.some(i => i.tag === tag && i.slot === slot && !i.erledigt && !i.eigenesEssen)
+        if (anyModifiable) {
+          const erledigtKeys = new Set(
+            nwList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+                  .map(i => i.name.toLowerCase())
           )
-          if (changed) toSave = { ...toSave, shoppingList: adjusted }
+          let nwListNew = nwList.filter(i =>
+            !(i.tag === tag && i.slot === slot && i.gericht === e.gericht && !i.erledigt && !i.eigenesEssen)
+          )
+          const newItems = rebuildEntryItemsFor(e, nextWeekData.mealsData ?? {}, newAttendance, mbs, true)
+          nwListNew = [...nwListNew, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
+          toSave = { ...toSave, shoppingList: nwListNew }
         }
       }
     }
@@ -1996,24 +2015,21 @@ export default function WocheScreen({
   async function updateEntryWithShoppingRescale(tag: string, slot: WochenSlot, updates: Partial<WeekPlanEntry>) {
     const entry = weekPlan.find(e => e.tag === tag && e.slot === slot)
     if (!entry) { await updateWeekEntry(tag, slot, updates); return }
-    const mbs = members.length ? members : DEFAULT_MEMBERS
-    const totalPersonCount = Math.max(1, getPersonCountForSlot(tag, slot, attendance, mbs))
-    const oldExcluded = Object.keys({ ...normalizeEigenesEssen(entry.eigenesEssen), ...(entry.resteEsser ?? {}) }).length
-    const merged = { ...entry, ...updates }
-    const newExcluded = Object.keys({ ...normalizeEigenesEssen(merged.eigenesEssen), ...(merged.resteEsser ?? {}) }).length
     await updateWeekEntry(tag, slot, updates)
-    if (oldExcluded === newExcluded) return
-    const oldEff = Math.max(1, totalPersonCount - oldExcluded)
-    const newEff = Math.max(1, totalPersonCount - newExcluded)
-    if (oldEff === newEff) return
-    if (shopDone) return  // hint shown on card
-    const ratio = newEff / oldEff
-    const anyModifiable = shoppingList.some(item => item.tag === tag && item.slot === slot && !item.erledigt)
+    if (shopDone) return
+    const mergedEntry = { ...entry, ...updates }
+    const mbs = members.length ? members : DEFAULT_MEMBERS
+    const anyModifiable = shoppingList.some(item => item.tag === tag && item.slot === slot && !item.erledigt && !item.eigenesEssen)
     if (!anyModifiable) return
-    const newList = shoppingList.map(item => {
-      if (item.tag !== tag || item.slot !== slot || item.erledigt) return item
-      return { ...item, menge: applyRatioToMenge(item.menge, ratio) }
-    })
+    const erledigtKeys = new Set(
+      shoppingList.filter(i => i.tag === tag && i.slot === slot && i.gericht === entry.gericht && i.erledigt)
+                 .map(i => i.name.toLowerCase())
+    )
+    let newList = shoppingList.filter(i =>
+      !(i.tag === tag && i.slot === slot && i.gericht === entry.gericht && !i.erledigt && !i.eigenesEssen)
+    )
+    const newItems = rebuildEntryItemsFor(mergedEntry, mealsData, attendance, mbs, false)
+    newList = [...newList, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
     await onShoppingListChange(newList)
   }
 
@@ -2656,45 +2672,32 @@ export default function WocheScreen({
     if (!e) return
     const eigenNorm = normalizeEigenesEssen(e.eigenesEssen)
     const nextMonday = nextWeekStart ?? getNextMondayIso()
+    const updatedEigen = { ...eigenNorm, [personId]: text }
     const newPlan = nextWeekData.plan.map(p => p.tag === tag && p.slot === slot
-      ? { ...p, eigenesEssen: { ...eigenNorm, [personId]: text } } : p)
+      ? { ...p, eigenesEssen: updatedEigen } : p)
     const mbs = members.length ? members : DEFAULT_MEMBERS
     const nwAtt = nextWeekData?.attendance ?? []
-    const total = Math.max(1, getPersonCountForSlot(tag, slot, nwAtt, mbs))
-    const oldExcl = Object.keys({ ...eigenNorm, ...(e.resteEsser ?? {}) }).length
-    const newExcl = Object.keys({ ...eigenNorm, [personId]: text, ...(e.resteEsser ?? {}) }).length
-    const oldEff = Math.max(1, total - oldExcl); const newEff = Math.max(1, total - newExcl)
     const personName = personNames[personId] ?? personId
-    const rezept = getMeal(nextWeekData.mealsData ?? {}, tag, slot, e.gericht)
-
-    console.info('[nwEigen] apply', tag, slot, e.gericht ?? '-', {
-      total, oldExcl, newExcl, personName,
-      listLength: (nextWeekData.shoppingList ?? []).length,
-      fuerItems: (nextWeekData.shoppingList ?? []).filter(i => i.tag === tag && i.slot === slot && i.fuer === personName && !i.erledigt).length,
-      fuerByRecipe: rezept ? rezept.zutaten.filter(z => z.fuer === personName).length : 0,
-    }, new Date().toISOString())
+    const nwMealsData = nextWeekData.mealsData ?? {}
+    const updatedEntry = { ...e, eigenesEssen: updatedEigen }
 
     let nwList = nextWeekData.shoppingList ?? []
-    let nwListChanged = false
-    const { list: adjusted, changed: adjChanged } = adjustPersonSlotChange(
-      { list: nwList, tag, slot, personName, oldEff, newEff, removing: true, rezept, gericht: e.gericht }
+    const erledigtKeys = new Set(
+      nwList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+            .map(i => i.name.toLowerCase())
     )
-    if (adjChanged) { nwList = adjusted; nwListChanged = true }
-    if (text) {
-      const mbs = members.length ? members : DEFAULT_MEMBERS
-      nwList = [...nwList, { id: crypto.randomUUID(), name: buildEigenesEssenName(personId, text, mbs), menge: '1',
-        kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true, eigenesEssenBase: text }]
-      nwListChanged = true
-    }
-    console.info('[nwEigen] after adjust:', {
-      newListLength: nwList.length,
-      fuerItemsAfter: nwList.filter(i => i.tag === tag && i.slot === slot && i.fuer === personName && !i.erledigt).length,
-      nwListChanged,
+    nwList = nwList.filter(i => {
+      if (i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot) return false
+      if (i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.eigenesEssen !== true) return false
+      return true
     })
-    const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: nextWeekData.mealsData ?? {} }
-    if (nwListChanged) toSave.shoppingList = nwList
-    console.info('[nwEigen] saving:', { hasShoppingList: !!toSave.shoppingList, len: toSave.shoppingList?.length })
-    void onNextWeekDataChange(toSave, nextMonday)
+    const newItems = rebuildEntryItemsFor(updatedEntry, nwMealsData, nwAtt, mbs, true)
+    nwList = [...nwList, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
+    if (text) {
+      nwList = [...nwList, { id: crypto.randomUUID(), name: buildEigenesEssenName(personId, text, mbs), menge: '1',
+        kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true as const, eigenesEssenBase: text }]
+    }
+    void onNextWeekDataChange({ plan: newPlan, mealsData: nwMealsData, shoppingList: nwList }, nextMonday)
     setNwMealEigenPerson(null); setNwGerichtEditKey(null); setNwMealSubMode(null); setNwManualDish('')
   }
 
@@ -2705,55 +2708,55 @@ export default function WocheScreen({
     const eigenNorm = normalizeEigenesEssen(e.eigenesEssen)
     const next = { ...eigenNorm }; delete next[personId]
     const nextMonday = nextWeekStart ?? getNextMondayIso()
+    const updatedEntry = { ...e, eigenesEssen: Object.keys(next).length ? next : undefined }
     const newPlan = nextWeekData.plan.map(p => p.tag === tag && p.slot === slot
-      ? { ...p, eigenesEssen: Object.keys(next).length ? next : undefined } : p)
+      ? { ...p, eigenesEssen: updatedEntry.eigenesEssen } : p)
     const mbs = members.length ? members : DEFAULT_MEMBERS
     const nwAtt = nextWeekData?.attendance ?? []
-    const total = Math.max(1, getPersonCountForSlot(tag, slot, nwAtt, mbs))
-    const oldExcl = Object.keys({ ...eigenNorm, ...(e.resteEsser ?? {}) }).length
-    const newExcl = Object.keys({ ...next, ...(e.resteEsser ?? {}) }).length
-    const oldEff = Math.max(1, total - oldExcl); const newEff = Math.max(1, total - newExcl)
     const personName = personNames[personId] ?? personId
-    const rezept = getMeal(nextWeekData.mealsData ?? {}, tag, slot, e.gericht)
+    const nwMealsData = nextWeekData.mealsData ?? {}
+
     let nwList = nextWeekData.shoppingList ?? []
-    let nwListChanged = false
-    const before = nwList.length
-    nwList = nwList.filter(i => !(i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot && !i.erledigt))
-    if (nwList.length !== before) nwListChanged = true
-    const { list: adjusted, changed: adjChanged } = adjustPersonSlotChange(
-      { list: nwList, tag, slot, personName, oldEff, newEff, removing: false, rezept, gericht: e.gericht }
+    const erledigtKeys = new Set(
+      nwList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+            .map(i => i.name.toLowerCase())
     )
-    if (adjChanged) { nwList = adjusted; nwListChanged = true }
-    const toSave: Partial<import('../lib/state').NextWeekData> = { plan: newPlan, mealsData: nextWeekData.mealsData ?? {} }
-    if (nwListChanged) toSave.shoppingList = nwList
-    void onNextWeekDataChange(toSave, nextMonday)
+    nwList = nwList.filter(i => {
+      if (i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot) return false
+      if (i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.eigenesEssen !== true) return false
+      return true
+    })
+    const newItems = rebuildEntryItemsFor(updatedEntry, nwMealsData, nwAtt, mbs, true)
+    nwList = [...nwList, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
+    void onNextWeekDataChange({ plan: newPlan, mealsData: nwMealsData, shoppingList: nwList }, nextMonday)
   }
 
   async function applyActiveEigen(tag: string, slot: WochenSlot, personId: string, text: string) {
     const e = weekPlan.find(e => e.tag === tag && e.slot === slot)
     if (!e) return
     const eigenNorm = normalizeEigenesEssen(e.eigenesEssen)
-    const newEigen = { ...eigenNorm, [personId]: text }
-    await updateWeekEntry(tag, slot, { eigenesEssen: newEigen })
+    const updatedEigen = { ...eigenNorm, [personId]: text }
+    const updatedEntry = { ...e, eigenesEssen: updatedEigen }
+    await updateWeekEntry(tag, slot, { eigenesEssen: updatedEigen })
     if (!shopDone) {
       const mbs = members.length ? members : DEFAULT_MEMBERS
-      const total = Math.max(1, getPersonCountForSlot(tag, slot, attendance, mbs))
-      const oldExcl = Object.keys({ ...eigenNorm, ...(e.resteEsser ?? {}) }).length
-      const newExcl = Object.keys({ ...newEigen, ...(e.resteEsser ?? {}) }).length
-      const oldEff = Math.max(1, total - oldExcl); const newEff = Math.max(1, total - newExcl)
       const personName = personNames[personId] ?? personId
-      const rezept = getMeal(mealsData, tag, slot, e.gericht)
-      let sl = shoppingList
-      const { list: adjusted, changed } = adjustPersonSlotChange(
-        { list: sl, tag, slot, personName, oldEff, newEff, removing: true, rezept, gericht: e.gericht }
+      const erledigtKeys = new Set(
+        shoppingList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+                   .map(i => i.name.toLowerCase())
       )
-      if (changed) sl = adjusted
+      let sl = shoppingList.filter(i => {
+        if (i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot) return false
+        if (i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.eigenesEssen !== true) return false
+        return true
+      })
+      const newItems = rebuildEntryItemsFor(updatedEntry, mealsData, attendance, mbs, false)
+      sl = [...sl, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
       if (text) {
-        const mbs = members.length ? members : DEFAULT_MEMBERS
         sl = [...sl, { id: crypto.randomUUID(), name: buildEigenesEssenName(personId, text, mbs), menge: '1',
-          kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true, eigenesEssenBase: text }]
+          kategorie: 'Sonstiges', erledigt: false, tag, slot, fuer: personName, eigenesEssen: true as const, eigenesEssenBase: text }]
       }
-      if (sl !== shoppingList) await onShoppingListChange(sl)
+      await onShoppingListChange(sl)
     }
     setMealEigenPerson(null); closeMealPanel()
   }
@@ -2763,22 +2766,23 @@ export default function WocheScreen({
     if (!e) return
     const eigenNorm = normalizeEigenesEssen(e.eigenesEssen)
     const next = { ...eigenNorm }; delete next[personId]
-    await updateWeekEntry(tag, slot, { eigenesEssen: Object.keys(next).length ? next : undefined })
+    const updatedEntry = { ...e, eigenesEssen: Object.keys(next).length ? next : undefined }
+    await updateWeekEntry(tag, slot, { eigenesEssen: updatedEntry.eigenesEssen })
     if (!shopDone) {
       const mbs = members.length ? members : DEFAULT_MEMBERS
-      const total = Math.max(1, getPersonCountForSlot(tag, slot, attendance, mbs))
-      const oldExcl = Object.keys({ ...eigenNorm, ...(e.resteEsser ?? {}) }).length
-      const newExcl = Object.keys({ ...next, ...(e.resteEsser ?? {}) }).length
-      const oldEff = Math.max(1, total - oldExcl); const newEff = Math.max(1, total - newExcl)
       const personName = personNames[personId] ?? personId
-      const rezept = getMeal(mealsData, tag, slot, e.gericht)
-      let sl = shoppingList
-      sl = sl.filter(i => !(i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot && !i.erledigt))
-      const { list: adjusted, changed } = adjustPersonSlotChange(
-        { list: sl, tag, slot, personName, oldEff, newEff, removing: false, rezept, gericht: e.gericht }
+      const erledigtKeys = new Set(
+        shoppingList.filter(i => i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.erledigt)
+                   .map(i => i.name.toLowerCase())
       )
-      if (changed) sl = adjusted
-      if (sl !== shoppingList) await onShoppingListChange(sl)
+      let sl = shoppingList.filter(i => {
+        if (i.eigenesEssen === true && i.fuer === personName && i.tag === tag && i.slot === slot) return false
+        if (i.tag === tag && i.slot === slot && i.gericht === e.gericht && i.eigenesEssen !== true) return false
+        return true
+      })
+      const newItems = rebuildEntryItemsFor(updatedEntry, mealsData, attendance, mbs, false)
+      sl = [...sl, ...newItems.map(ni => erledigtKeys.has(ni.name.toLowerCase()) ? { ...ni, erledigt: true } : ni)]
+      await onShoppingListChange(sl)
     }
   }
 
