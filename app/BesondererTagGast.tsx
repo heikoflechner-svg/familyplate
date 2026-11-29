@@ -11,7 +11,7 @@ interface Props {
 }
 
 export default function BesondererTagGast({ gast, index, onChange, onDelete }: Props) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(true)
 
   function toggleAllergen(value: string) {
     const has = gast.allergien.includes(value)

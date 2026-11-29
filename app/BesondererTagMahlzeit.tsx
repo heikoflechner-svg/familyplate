@@ -51,6 +51,7 @@ export default function BesondererTagMahlzeit({
 
   function addGast() {
     const newGast: BesondererGast = { id: crypto.randomUUID(), allergien: [] }
+    console.info('[addGast]', { mahlzeit: mahlzeit.typ, gaeste: mahlzeit.gaeste.length + 1, newId: newGast.id })
     updateGaeste([...mahlzeit.gaeste, newGast])
   }
 
