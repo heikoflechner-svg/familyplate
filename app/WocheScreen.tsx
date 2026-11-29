@@ -3502,9 +3502,10 @@ export default function WocheScreen({
     setNwMovePendingTarget(null)
   }
 
-  function slotEssenLabel(tag: string, slot: WochenSlot): string {
-    const anw = getSlotAnwesend(tag, slot)
-    const day = attendance.find(a => a.tag === tag) as unknown as Record<string, unknown> | undefined
+  function slotEssenLabel(tag: string, slot: WochenSlot, week: 'cw' | 'nw' = 'cw'): string {
+    const anw = week === 'nw' ? getNwSlotAnwesend(tag, slot) : getSlotAnwesend(tag, slot)
+    const days = week === 'nw' ? (nextWeekData?.attendance ?? []) : attendance
+    const day = days.find(a => a.tag === tag) as unknown as Record<string, unknown> | undefined
     const gaeste = (day?.gaeste as number | undefined) ?? 0
     const total = anw.length + gaeste
     if (total === 0) return '0'
@@ -6019,6 +6020,8 @@ export default function WocheScreen({
                                     onClick={(isNwChef && !nwIsSwapMode) ? () => { setNwEditMealKey(isNwEditing ? null : nwKey); setNwMealSubMode(null); setNwManualDish('') } : undefined}
                                     style={{ fontSize: 11, color: '#555', cursor: (isNwChef && !nwIsSwapMode) ? 'pointer' : 'default', textDecoration: (isNwChef && !nwIsSwapMode) ? 'underline' : 'none', textDecorationStyle: 'dashed', textDecorationColor: '#bbb' }}
                                   >Koch: {personNames[e.chef]}</span>
+                                  <span style={{ fontSize: 10, color: '#ddd' }}>·</span>
+                                  <span style={{ fontSize: 11, color: '#555' }}>Essen: {slotEssenLabel(tag, slot, 'nw')}</span>
                                   {!nwIsSwapMode && (
                                     <button
                                       onClick={() => handleNwSwapStart(tag, slot, e)}
