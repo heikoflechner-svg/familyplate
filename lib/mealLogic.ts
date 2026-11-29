@@ -1,5 +1,5 @@
 import { supabase, getFamilyId } from './supabase'
-import type { WeekPlanEntry, Rezept, Wish, RemyVorschlag, WochenSlot, DayAttendance, Chef, ShoppingItem, ChangeProposal, NextWeekData, NextWeekWish, PlanSettings, FamilyMember, TagMahlzeitenKonfig, RezeptbuchEntry } from './state'
+import type { WeekPlanEntry, Rezept, Wish, RemyVorschlag, WochenSlot, DayAttendance, Chef, ShoppingItem, ChangeProposal, NextWeekData, NextWeekWish, PlanSettings, FamilyMember, TagMahlzeitenKonfig, RezeptbuchEntry, GangTyp } from './state'
 import { checkAllergens } from './allergenCheck'
 import { migrateMealsDataAddSlotKeys, isFullRecipe } from './mealsDataUtils'
 // Re-export: alle bisherigen Importpfade funktionieren weiterhin
@@ -595,13 +595,14 @@ export async function generateRecipe(
   personCount?: number,
   familyMembersForCheck?: { name: string; allergien: string[] }[],
   mahlzeitTyp?: 'leicht' | 'normal',
+  gangTyp?: GangTyp,
 ): Promise<Rezept | null> {
   _lastRecipeErrorCode = null
   try {
     const resp = await fetch('/api/recipe', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ gericht, emoji, freezerList, pantryList, familyPrompt, personCount, familyMembersForCheck, mahlzeitTyp }),
+      body: JSON.stringify({ gericht, emoji, freezerList, pantryList, familyPrompt, personCount, familyMembersForCheck, mahlzeitTyp, gangTyp }),
     })
     if (!resp.ok) {
       try {
@@ -736,6 +737,7 @@ export async function getRecipeForDish(
   familyMembersForCheck?: { name: string; allergien: string[] }[],
   mahlzeitTyp?: 'leicht' | 'normal',
   rezeptbuchEntries?: RezeptbuchEntry[],
+  gangTyp?: GangTyp,
 ): Promise<Rezept | null> {
   const bookEntry = rezeptbuchEntries?.length ? findInRezeptbuch(gericht, rezeptbuchEntries) : undefined
   if (bookEntry) {
@@ -754,7 +756,7 @@ export async function getRecipeForDish(
     }
     return withPc
   }
-  return generateRecipe(gericht, emoji, freezerList, pantryList, familyPrompt, personCount, familyMembersForCheck, mahlzeitTyp)
+  return generateRecipe(gericht, emoji, freezerList, pantryList, familyPrompt, personCount, familyMembersForCheck, mahlzeitTyp, gangTyp)
 }
 
 const WOCHENTAGE_ORDER = ['Montag', 'Dienstag', 'Mittwoch', 'Donnerstag', 'Freitag', 'Samstag', 'Sonntag']

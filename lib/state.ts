@@ -243,6 +243,43 @@ export interface FamilyProfile {
   ernährungsVorgabe?: ErnährungsVorgabe
 }
 
+export type GangTyp = 'fruehstueck' | 'vorspeise' | 'hauptgericht' | 'dessert'
+
+export interface BesondererGast {
+  id: string
+  name?: string
+  allergien: string[]
+}
+
+export interface BesondererGang {
+  id: string
+  typ: GangTyp
+  aktiv: boolean
+  gericht?: string
+  emoji?: string
+  chef?: Chef
+  rezept?: Rezept
+}
+
+export interface BesondererTagMahlzeit {
+  typ: 'Frühstück' | 'Mittag' | 'Abend'
+  aktiv: boolean
+  anwesend: Chef[]
+  gaeste: BesondererGast[]
+  gaenge: BesondererGang[]
+}
+
+export interface BesondererTag {
+  id: string
+  datum: string       // YYYY-MM-DD
+  name: string
+  emoji: string
+  mahlzeiten: BesondererTagMahlzeit[]
+  festgemacht: boolean
+  createdBy: Chef
+  createdAt: string
+}
+
 export interface AppState {
   weekPlan: WeekPlanEntry[]
   mealsData: Record<string, Rezept>

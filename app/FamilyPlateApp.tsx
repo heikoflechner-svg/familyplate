@@ -11,8 +11,9 @@ import { saveIdentity, saveDataCache, loadDataCache, appendPendingOps, loadPendi
 import { mergeShoppingLists, applyPendingOps } from '../lib/shoppingMerge'
 import { supabase, getFamilyId } from '../lib/supabase'
 import { loadRezeptbuch, saveRezeptToBook, updateRezeptInBook, deleteRezeptFromBook, toggleFavoritInBook, markGekochtInBook, autoSaveRezeptToBook, setVermeidenByName } from '../lib/rezeptbuchLogic'
+import { loadSpecialDays } from '../lib/specialDaysLogic'
 import { loadDishRatings, saveDishRating, computeRatingAvg, type DishRating } from '../lib/dishRatingsLogic'
-import type { WeekPlanEntry, Rezept, FreezerItem, PantryItem, ShoppingItem, Tab, Wish, Chef, FamilyProfile, DayAttendance, ChangeProposal, NextWeekData, NextWeekWish, MemberRole, PlanSettings, WochenSlot, RezeptbuchEntry } from '../lib/state'
+import type { WeekPlanEntry, Rezept, FreezerItem, PantryItem, ShoppingItem, Tab, Wish, Chef, FamilyProfile, DayAttendance, ChangeProposal, NextWeekData, NextWeekWish, MemberRole, PlanSettings, WochenSlot, RezeptbuchEntry, BesondererTag } from '../lib/state'
 import LoginScreen from './LoginScreen'
 import RegisterScreen from './RegisterScreen'
 import SetupScreen from './SetupScreen'
@@ -62,6 +63,7 @@ export default function FamilyPlateApp() {
   const [memberStatuses, setMemberStatuses] = useState<{ kuerzel: string; role: string; isLinked: boolean }[]>([])
   const [wocheInitView, setWocheInitView] = useState<'home' | 'attendance'>('home')
   const [rezeptbuchEntries, setRezeptbuchEntries] = useState<RezeptbuchEntry[]>([])
+  const [specialDays, setSpecialDays] = useState<BesondererTag[]>([])
   const [dishRatings, setDishRatings] = useState<DishRating[]>([])
   const [nwRecipeGenProgress, setNwRecipeGenProgress] = useState<{ done: number; total: number } | null>(null)
   const [activeTab, setActiveTab] = useState<Tab>('woche')
@@ -363,6 +365,7 @@ export default function FamilyPlateApp() {
       loadLastDishes().then(setLastDishes).catch(() => {})
       loadRezeptbuch().then(entries => { if (entries !== null) setRezeptbuchEntries(entries) }).catch(() => {})
       loadDishRatings().then(setDishRatings).catch(() => {})
+      loadSpecialDays().then(setSpecialDays).catch(() => {})
       // Einmaliger sequenzieller Start-Lauf (pro Sitzung):
       // Reparatur (via Migration bereits im Speicher) → Recovery auf repariertem Stand → EIN saveWeekPlan
       if (!_stubRepairDone) {
@@ -1297,6 +1300,10 @@ export default function FamilyPlateApp() {
             onRbMarkGekocht={handleMarkGekocht}
             dishRatings={dishRatings}
             onRbRateGericht={handleRateGericht}
+            specialDays={specialDays}
+            onSpecialDaysChange={setSpecialDays}
+            freezerItems={freezerItems}
+            pantryItems={pantryItems}
           />
         )}
       </div>

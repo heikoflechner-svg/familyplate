@@ -9,3 +9,11 @@ export function canEditWeekUtil(person: Chef, woche: 'cw' | 'nw', cwChef: Chef, 
   const chef = getWochenchefUtil(woche, cwChef, nwChef)
   return !!chef && person === chef
 }
+
+export function canEditBesonderenTag(canEditSettings: boolean): boolean {
+  return canEditSettings
+}
+
+export function canEditGang(person: Chef, gangChef: Chef | undefined): boolean {
+  return !!gangChef && person === gangChef
+}

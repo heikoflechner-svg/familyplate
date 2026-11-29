@@ -1,11 +1,14 @@
 'use client'
 import { useState, useEffect } from 'react'
-import type { Chef, FamilyMember, ChangeProposal, WeekPlanEntry, NextWeekData, TagMahlzeitenKonfig, MittagTyp, AbendTyp, Rezept, DayAttendance, RezeptbuchEntry, ErnährungsVorgabe } from '../lib/state'
+import type { Chef, FamilyMember, ChangeProposal, WeekPlanEntry, NextWeekData, TagMahlzeitenKonfig, MittagTyp, AbendTyp, Rezept, DayAttendance, RezeptbuchEntry, ErnährungsVorgabe, BesondererTag, FreezerItem, PantryItem } from '../lib/state'
 import type { DishRating } from '../lib/dishRatingsLogic'
 import { buildMemberCfg, DEFAULT_MEMBERS } from '../lib/familyLogic'
 import { getNextMondayIso, loadWeekHistory } from '../lib/mealLogic'
+import { deleteSpecialDay } from '../lib/specialDaysLogic'
 import { supabase } from '../lib/supabase'
 import RezeptbuchScreen from './RezeptbuchScreen'
+import BesondererTagListe from './BesondererTagListe'
+import BesondererTagEditor from './BesondererTagEditor'
 
 function urlBase64ToUint8Array(base64String: string): ArrayBuffer {
   const padding = '='.repeat((4 - (base64String.length % 4)) % 4)
@@ -33,7 +36,7 @@ const TAG_SHORT: Record<string, string> = {
 }
 
 
-type View = 'overview' | 'einkauf' | 'wochenchef' | 'verlauf' | 'standardwoche' | 'rezeptbuch' | 'push'
+type View = 'overview' | 'einkauf' | 'wochenchef' | 'verlauf' | 'standardwoche' | 'rezeptbuch' | 'push' | 'besondere-tage' | 'besonderer-tag-editor'
 
 type HistoryEntry = {
   weekStart: string
@@ -77,6 +80,10 @@ interface Props {
   onRbMarkGekocht?: (id: string) => void
   dishRatings?: DishRating[]
   onRbRateGericht?: (gerName: string, sterne: number, member?: Chef, rezept?: Rezept) => void
+  specialDays?: BesondererTag[]
+  onSpecialDaysChange?: (tags: BesondererTag[]) => void
+  freezerItems?: FreezerItem[]
+  pantryItems?: PantryItem[]
 }
 
 export default function MehrScreen({
@@ -98,8 +105,13 @@ export default function MehrScreen({
   onRbMarkGekocht,
   dishRatings,
   onRbRateGericht,
+  specialDays = [],
+  onSpecialDaysChange,
+  freezerItems = [],
+  pantryItems = [],
 }: Props) {
   const [view, setView] = useState<View>('overview')
+  const [activeSpecialDay, setActiveSpecialDay] = useState<BesondererTag | null>(null)
   const [saving, setSaving] = useState(false)
   const [stdDraft, setStdDraft] = useState<Record<string, TagMahlzeitenKonfig>>({})
   const [stdPlanWE, setStdPlanWE] = useState(false)
@@ -478,6 +490,46 @@ export default function MehrScreen({
     try { await onNextWeekDataChange({ wochenchef: chef }, nextMonday) } finally { setSaving(false) }
   }
 
+  // ── Besondere Tage – Liste ───────────────────────────────────────────────────
+  if (view === 'besondere-tage') {
+    return (
+      <BesondererTagListe
+        tags={specialDays}
+        currentUser={currentUser}
+        canEditSettings={canEditSettings}
+        members={members.length ? members : DEFAULT_MEMBERS}
+        onSelect={tag => { setActiveSpecialDay(tag); setView('besonderer-tag-editor') }}
+        onTagsChange={tags => onSpecialDaysChange?.(tags)}
+        onBack={() => setView('overview')}
+      />
+    )
+  }
+
+  // ── Besonderer Tag – Editor ──────────────────────────────────────────────────
+  if (view === 'besonderer-tag-editor' && activeSpecialDay) {
+    return (
+      <BesondererTagEditor
+        tag={activeSpecialDay}
+        currentUser={currentUser}
+        canEditSettings={canEditSettings}
+        members={members.length ? members : DEFAULT_MEMBERS}
+        freezerItems={freezerItems}
+        pantryItems={pantryItems}
+        rezeptbuchEntries={rezeptbuchEntries}
+        onBack={() => setView('besondere-tage')}
+        onChange={updated => {
+          setActiveSpecialDay(updated)
+          onSpecialDaysChange?.(specialDays.map(t => t.id === updated.id ? updated : t))
+        }}
+        onDelete={async () => {
+          await deleteSpecialDay(activeSpecialDay.id)
+          onSpecialDaysChange?.(specialDays.filter(t => t.id !== activeSpecialDay.id))
+          setView('besondere-tage')
+        }}
+      />
+    )
+  }
+
   // ── Rezeptbuch ──────────────────────────────────────────────────────────────
   if (view === 'rezeptbuch' && onRbSaveToBook) {
     return (
@@ -579,6 +631,26 @@ export default function MehrScreen({
                 {rezeptbuchEntries.length > 0
                   ? `${rezeptbuchEntries.length} Rezept${rezeptbuchEntries.length === 1 ? '' : 'e'} gespeichert`
                   : 'Lieblingsrezepte & Kochverlauf'}
+              </div>
+            </div>
+            <span style={{ marginLeft: 'auto', color: '#bbb', fontSize: 18 }}>›</span>
+          </button>
+
+          <button
+            onClick={() => setView('besondere-tage')}
+            style={{
+              display: 'flex', alignItems: 'center', gap: 14, width: '100%',
+              background: '#fff', border: '1px solid #E5E7EB', borderRadius: 14,
+              padding: '16px 18px', marginTop: 12, cursor: 'pointer', textAlign: 'left',
+            }}
+          >
+            <span style={{ fontSize: 26 }}>🎉</span>
+            <div>
+              <div style={{ fontSize: 15, fontWeight: 700, color: '#111' }}>Besondere Tage</div>
+              <div style={{ fontSize: 12, color: '#888', marginTop: 2 }}>
+                {specialDays.length > 0
+                  ? `${specialDays.length} besonderer Tag${specialDays.length !== 1 ? 'e' : ''}`
+                  : 'Weihnachten, Geburtstag, Feier …'}
               </div>
             </div>
             <span style={{ marginLeft: 'auto', color: '#bbb', fontSize: 18 }}>›</span>
