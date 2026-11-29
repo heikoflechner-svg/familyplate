@@ -4,6 +4,7 @@ import type { BesondererGang, Chef, FamilyMember } from '../lib/state'
 import { GANG_LABEL } from '../lib/specialDaysLogic'
 import { canEditGang, canEditBesonderenTag } from '../lib/wochenUtils'
 import { buildMemberCfg, DEFAULT_MEMBERS } from '../lib/familyLogic'
+import RecipeModal from './RecipeModal'
 
 interface Props {
   gang: BesondererGang
@@ -14,20 +15,25 @@ interface Props {
   onOpenRezeptbuch: () => void
   onAnpassen: (wunsch: string) => void
   anpassenLoading?: boolean
+  rezeptLoading?: boolean
+  rezeptFailed?: boolean
+  onRetryFestmachen?: () => void
 }
 
 export default function BesondererTagGang({
   gang, currentUser, canEditSettings, members, onChange, onOpenRezeptbuch, onAnpassen, anpassenLoading,
+  rezeptLoading, rezeptFailed, onRetryFestmachen,
 }: Props) {
   const [showIdea, setShowIdea] = useState(false)
   const [ideaInput, setIdeaInput] = useState('')
   const [showAnpassen, setShowAnpassen] = useState(false)
   const [anpassenInput, setAnpassenInput] = useState('')
+  const [showModal, setShowModal] = useState(false)
 
   const CFG = buildMemberCfg(members.length ? members : DEFAULT_MEMBERS)
   const isOrg = canEditBesonderenTag(canEditSettings)
-  const isChef = canEditGang(currentUser, gang.chef)
-  const canEdit = isOrg || isChef
+  // canEditGang ist die einzige Quelle für Gericht-Edit-Rechte (Bug 2)
+  const canEdit = canEditGang(currentUser, gang.chef, canEditSettings)
   const label = GANG_LABEL[gang.typ]
   const hasRecipe = !!(gang.rezept && (gang.rezept.zutaten?.length > 0 || gang.rezept.schritte?.length > 0))
   const chefName = gang.chef ? (members.find(m => m.id === gang.chef)?.name ?? gang.chef) : null
@@ -48,6 +54,32 @@ export default function BesondererTagGang({
     setAnpassenInput('')
   }
 
+  function StatusLabel() {
+    if (!gang.gericht) return null
+    if (hasRecipe) return (
+      <button
+        onClick={() => setShowModal(true)}
+        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 11, color: '#1D9E75', display: 'block', marginTop: 4, textAlign: 'left' }}
+      >
+        📄 Rezept fertig – antippen
+      </button>
+    )
+    if (rezeptLoading) return (
+      <span style={{ fontSize: 11, color: '#6366F1', display: 'block', marginTop: 4 }}>⏳ wird erstellt …</span>
+    )
+    if (rezeptFailed) return (
+      <button
+        onClick={onRetryFestmachen}
+        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 11, color: '#DC2626', display: 'block', marginTop: 4 }}
+      >
+        ⚠️ Fehler – Nochmal versuchen
+      </button>
+    )
+    return (
+      <span style={{ fontSize: 11, color: '#9CA3AF', display: 'block', marginTop: 4 }}>Rezept entsteht beim Festmachen</span>
+    )
+  }
+
   return (
     <div style={{
       border: `1px solid ${gang.aktiv ? '#E5E7EB' : '#F3F4F6'}`,
@@ -57,7 +89,9 @@ export default function BesondererTagGang({
       background: gang.aktiv ? '#fff' : '#F9FAFB',
       opacity: gang.aktiv ? 1 : 0.65,
     }}>
-      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+
+      {/* Zeile 1: Aktiv-Toggle + Typ-Label + Koch */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         {isOrg && (
           <button
             onClick={() => onChange({ ...gang, aktiv: !gang.aktiv })}
@@ -66,9 +100,7 @@ export default function BesondererTagGang({
             {gang.aktiv ? '☑' : '☐'}
           </button>
         )}
-
         <span style={{ fontSize: 13, fontWeight: 600, color: '#374151', minWidth: 76, flexShrink: 0 }}>{label}</span>
-
         {isOrg ? (
           <select
             value={gang.chef ?? ''}
@@ -85,21 +117,42 @@ export default function BesondererTagGang({
         ) : (
           <span style={{ fontSize: 12, color: '#9CA3AF' }}>Kein Koch</span>
         )}
-
-        {gang.gericht && (
-          <span style={{ fontSize: 12, color: '#374151', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {gang.emoji} {gang.gericht}
-            {hasRecipe && <span style={{ color: '#1D9E75', marginLeft: 4 }}>✓</span>}
-          </span>
-        )}
       </div>
 
+      {/* Zeile 2: Gericht (eigene Zeile, umbrechend) + Status */}
+      {gang.aktiv && gang.gericht && (
+        <div style={{ marginTop: 6 }}>
+          {hasRecipe ? (
+            <button
+              onClick={() => setShowModal(true)}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', textAlign: 'left', fontSize: 13, color: '#111', fontWeight: 500, lineHeight: 1.4, whiteSpace: 'normal', display: 'block', width: '100%' }}
+            >
+              {gang.emoji} {gang.gericht}
+            </button>
+          ) : (
+            <span style={{ fontSize: 13, color: '#374151', lineHeight: 1.4, display: 'block' }}>
+              {gang.emoji} {gang.gericht}
+            </span>
+          )}
+          <StatusLabel />
+        </div>
+      )}
+
+      {/* Hinweis: kein Koch gesetzt */}
       {gang.aktiv && !gang.chef && (
         <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 5 }}>
           {isOrg ? 'Koch eintragen, dann Gericht wählen' : 'Erst Koch eintragen'}
         </div>
       )}
 
+      {/* Hinweis: Koch gesetzt, aber kein Edit-Recht */}
+      {gang.aktiv && gang.chef && !canEdit && (
+        <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 5 }}>
+          Kocht {chefName} – nur sie/er oder Organisator/Eltern können das ändern
+        </div>
+      )}
+
+      {/* Aktions-Buttons: nur wenn canEdit */}
       {gang.aktiv && gang.chef && canEdit && (
         <div style={{ marginTop: 8 }}>
           {!showIdea && !showAnpassen && (
@@ -116,7 +169,7 @@ export default function BesondererTagGang({
               >
                 📖 Aus Rezepten
               </button>
-              {gang.gericht && (
+              {hasRecipe && (
                 <button
                   onClick={() => setShowAnpassen(true)}
                   disabled={anpassenLoading}
@@ -160,6 +213,16 @@ export default function BesondererTagGang({
             </div>
           )}
         </div>
+      )}
+
+      {/* Rezept-Modal (Bug 3b) */}
+      {showModal && gang.rezept && (
+        <RecipeModal
+          name={`${gang.emoji ?? ''} ${gang.gericht ?? ''}`.trim()}
+          rezept={gang.rezept}
+          onClose={() => setShowModal(false)}
+          onAdjust={canEdit ? () => { setShowModal(false); setShowAnpassen(true) } : undefined}
+        />
       )}
     </div>
   )

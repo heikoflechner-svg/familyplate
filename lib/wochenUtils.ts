@@ -14,6 +14,8 @@ export function canEditBesonderenTag(canEditSettings: boolean): boolean {
   return canEditSettings
 }
 
-export function canEditGang(person: Chef, gangChef: Chef | undefined): boolean {
-  return !!gangChef && person === gangChef
+// Einzige Quelle für Gang-Edit-Rechte (Gericht festlegen/ändern/anpassen).
+// Org/Eltern dürfen immer; Koch nur seinen eigenen Gang.
+export function canEditGang(person: Chef, gangChef: Chef | undefined, canEditSettings: boolean): boolean {
+  return canEditSettings || (!!gangChef && person === gangChef)
 }

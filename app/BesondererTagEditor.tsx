@@ -1,5 +1,5 @@
 'use client'
-import { useState } from 'react'
+import { useState, useEffect } from 'react'
 import type { BesondererTag, BesondererTagMahlzeit, BesondererGang, Chef, FamilyMember, RezeptbuchEntry, FreezerItem, PantryItem } from '../lib/state'
 import { canEditBesonderenTag } from '../lib/wochenUtils'
 import { buildFamilyPrompt } from '../lib/familyLogic'
@@ -33,6 +33,25 @@ export default function BesondererTagEditor({
 
   const isOrg = canEditBesonderenTag(canEditSettings)
   const familyPrompt = buildFamilyPrompt(members)
+
+  // Bug 3e: Status aller Gänge beim Öffnen loggen
+  useEffect(() => {
+    for (const mahlzeit of local.mahlzeiten) {
+      for (const gang of mahlzeit.gaenge) {
+        console.info('[specialDayStatus]', {
+          tagId: local.id,
+          tagName: local.name,
+          mahlzeit: mahlzeit.typ,
+          gangId: gang.id,
+          typ: gang.typ,
+          gericht: gang.gericht ?? null,
+          hasChef: !!gang.chef,
+          hasRezept: !!(gang.rezept?.zutaten?.length || gang.rezept?.schritte?.length),
+        })
+      }
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [local.id])
 
   async function persistMahlzeit(updated: BesondererTag) {
     setLocal(updated)
@@ -186,8 +205,11 @@ export default function BesondererTagEditor({
             pantryItems={pantryItems}
             familyPrompt={familyPrompt}
             rezeptbuchEntries={rezeptbuchEntries}
+            festmachenLoading={festmachenLoading}
+            festmachenFailed={festmachenFailed}
             onChange={updated => handleMahlzeitChange(mahlzeit.typ, updated)}
             onOpenRezeptbuch={gangId => handleOpenRezeptbuch(mahlzeit.typ, gangId)}
+            onRetryFestmachen={handleFestmachen}
           />
         ))}
 
