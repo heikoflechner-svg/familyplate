@@ -4,7 +4,8 @@ import type { BesondererTag, BesondererTagMahlzeit, BesondererGang, Chef, Family
 import { canEditBesonderenTag } from '../lib/wochenUtils'
 import { buildFamilyPrompt } from '../lib/familyLogic'
 import { getFreezerListString, getPantryListString } from '../lib/freezerLogic'
-import { saveSpecialDay, saveGang, festmachenSpecialDay } from '../lib/specialDaysLogic'
+import { isFullRecipe } from '../lib/mealLogic'
+import { saveSpecialDay, saveGang, festmachenSpecialDay, buildPresentMembersForMahlzeit, adaptRezeptForPersons } from '../lib/specialDaysLogic'
 import BesondererTagMahlzeitKomp from './BesondererTagMahlzeit'
 import RezeptbuchScreen, { type RezeptSelection } from './RezeptbuchScreen'
 
@@ -25,6 +26,7 @@ export default function BesondererTagEditor({
   tag, currentUser, canEditSettings, members, freezerItems, pantryItems, rezeptbuchEntries, onBack, onChange, onDelete,
 }: Props) {
   const [local, setLocal] = useState<BesondererTag>(tag)
+  const [isDirty, setIsDirty] = useState(false)
   const [festmachenLoading, setFestmachenLoading] = useState(false)
   const [festmachenProgress, setFestmachenProgress] = useState<{ done: number; total: number } | null>(null)
   const [festmachenFailed, setFestmachenFailed] = useState<string[]>([])
@@ -34,7 +36,7 @@ export default function BesondererTagEditor({
   const isOrg = canEditBesonderenTag(canEditSettings)
   const familyPrompt = buildFamilyPrompt(members)
 
-  // Bug 3e: Status aller Gänge beim Öffnen loggen
+  // Status aller Gänge beim Öffnen loggen
   useEffect(() => {
     for (const mahlzeit of local.mahlzeiten) {
       for (const gang of mahlzeit.gaenge) {
@@ -55,21 +57,42 @@ export default function BesondererTagEditor({
 
   async function persistMahlzeit(updated: BesondererTag) {
     setLocal(updated)
+    setIsDirty(true)
     onChange(updated)
     setSaving(true)
     try { await saveSpecialDay(updated) } finally { setSaving(false) }
   }
 
   async function handleMahlzeitChange(mahlzeitTyp: 'Frühstück' | 'Mittag' | 'Abend', updatedMahlzeit: BesondererTagMahlzeit) {
-    const updatedTag = { ...local, mahlzeiten: local.mahlzeiten.map(m => m.typ === mahlzeitTyp ? updatedMahlzeit : m) }
-    // Wenn nur ein einzelner Gang geändert wurde, Gang-Level-Save für Concurrency-Schutz
     const prevMahlzeit = local.mahlzeiten.find(m => m.typ === mahlzeitTyp)
-    const changedGaenge = updatedMahlzeit.gaenge.filter((g, i) => {
+
+    // Anwesenheitsänderung → Rezepte neu skalieren + Allergene neu prüfen (kein KI-Aufruf)
+    const attendanceChanged =
+      updatedMahlzeit.anwesend.join(',') !== prevMahlzeit?.anwesend.join(',') ||
+      JSON.stringify(updatedMahlzeit.gaeste) !== JSON.stringify(prevMahlzeit?.gaeste)
+
+    let finalMahlzeit = updatedMahlzeit
+    if (attendanceChanged) {
+      const presentMembers = buildPresentMembersForMahlzeit(updatedMahlzeit, members)
+      const personCount = updatedMahlzeit.anwesend.length + updatedMahlzeit.gaeste.length || 1
+      const updatedGaenge = updatedMahlzeit.gaenge.map(gang => {
+        if (!gang.aktiv || !gang.rezept || !isFullRecipe(gang.rezept)) return gang
+        const { recipe, unresolvedPersons } = adaptRezeptForPersons(gang.rezept, personCount, presentMembers)
+        return { ...gang, rezept: recipe, allergenHinweis: unresolvedPersons.length > 0 ? unresolvedPersons : undefined }
+      })
+      finalMahlzeit = { ...updatedMahlzeit, gaenge: updatedGaenge }
+    }
+
+    const updatedTag = { ...local, mahlzeiten: local.mahlzeiten.map(m => m.typ === mahlzeitTyp ? finalMahlzeit : m) }
+
+    // Einzelnen Gang über Gang-Level-Save sichern (Concurrency-Schutz)
+    const changedGaenge = finalMahlzeit.gaenge.filter((g, i) => {
       const prev = prevMahlzeit?.gaenge[i]
       return prev && JSON.stringify(g) !== JSON.stringify(prev)
     })
-    if (changedGaenge.length === 1 && JSON.stringify(updatedMahlzeit.gaeste) === JSON.stringify(prevMahlzeit?.gaeste) && updatedMahlzeit.anwesend.join() === prevMahlzeit?.anwesend.join()) {
+    if (changedGaenge.length === 1 && !attendanceChanged) {
       setLocal(updatedTag)
+      setIsDirty(true)
       onChange(updatedTag)
       setSaving(true)
       try { await saveGang(local.id, mahlzeitTyp, changedGaenge[0]) } finally { setSaving(false) }
@@ -89,10 +112,23 @@ export default function BesondererTagEditor({
     if (!mahlzeit) return
     const gang = mahlzeit.gaenge.find(g => g.id === gangId)
     if (!gang) return
-    const updatedGang: BesondererGang = { ...gang, gericht: sel.gericht, emoji: sel.emoji, rezept: sel.rezept }
+
+    // Rezeptbuch-Rezept: sofort auf aktuelle Personenzahl skalieren + Allergene prüfen (kein KI-Aufruf)
+    let adaptedRezept = sel.rezept
+    let allergenHinweis: string[] | undefined
+    if (sel.rezept && isFullRecipe(sel.rezept)) {
+      const presentMembers = buildPresentMembersForMahlzeit(mahlzeit, members)
+      const personCount = mahlzeit.anwesend.length + mahlzeit.gaeste.length || 1
+      const adapted = adaptRezeptForPersons(sel.rezept, personCount, presentMembers)
+      adaptedRezept = adapted.recipe
+      allergenHinweis = adapted.unresolvedPersons.length > 0 ? adapted.unresolvedPersons : undefined
+    }
+
+    const updatedGang: BesondererGang = { ...gang, gericht: sel.gericht, emoji: sel.emoji, rezept: adaptedRezept, allergenHinweis }
     const updatedMahlzeit = { ...mahlzeit, gaenge: mahlzeit.gaenge.map(g => g.id === gangId ? updatedGang : g) }
     const updatedTag = { ...local, mahlzeiten: local.mahlzeiten.map(m => m.typ === mahlzeitTyp ? updatedMahlzeit : m) }
     setLocal(updatedTag)
+    setIsDirty(true)
     onChange(updatedTag)
     setSaving(true)
     saveGang(local.id, mahlzeitTyp, updatedGang).finally(() => setSaving(false))
@@ -119,6 +155,7 @@ export default function BesondererTagEditor({
         },
       )
       setLocal(result)
+      setIsDirty(false)
       onChange(result)
       setFestmachenProgress(null)
     } finally {
@@ -156,6 +193,10 @@ export default function BesondererTagEditor({
   const totalGaenge = activeMahlzeiten.flatMap(m => m.gaenge.filter(g => g.aktiv && g.gericht && g.chef)).length
   const readyGaenge = activeMahlzeiten.flatMap(m => m.gaenge.filter(g => g.aktiv && g.gericht && g.chef && g.rezept && (g.rezept.zutaten?.length > 0))).length
 
+  // Festmachen-Button nur zeigen wenn noch nicht festgemacht ODER etwas geändert (Bug 2)
+  const showFestmachenButton = isOrg && (!local.festgemacht || isDirty)
+  const festmachenLabel = local.festgemacht && isDirty ? '✅ Änderungen festmachen' : '✅ Tag festmachen'
+
   return (
     <div className="screen active" style={{ overflowY: 'auto' }}>
       <div className="topbar">
@@ -173,7 +214,7 @@ export default function BesondererTagEditor({
         </div>
 
         {/* Festgemacht-Badge */}
-        {local.festgemacht && (
+        {local.festgemacht && !isDirty && (
           <div style={{ background: '#D1FAE5', border: '1px solid #A7F3D0', borderRadius: 8, padding: '6px 12px', fontSize: 12, color: '#065F46', marginBottom: 10 }}>
             ✅ Tag festgemacht · {readyGaenge}/{totalGaenge} Gänge mit Rezept
           </div>
@@ -213,8 +254,8 @@ export default function BesondererTagEditor({
           />
         ))}
 
-        {/* Festmachen-Button */}
-        {isOrg && (
+        {/* Festmachen-Button: nur wenn noch nicht festgemacht oder etwas geändert */}
+        {showFestmachenButton && (
           <button
             onClick={handleFestmachen}
             disabled={festmachenLoading}
@@ -226,7 +267,7 @@ export default function BesondererTagEditor({
           >
             {festmachenLoading
               ? `⏳ Erstelle Rezepte… ${festmachenProgress ? `${festmachenProgress.done}/${festmachenProgress.total}` : ''}`
-              : '✅ Tag festmachen'}
+              : festmachenLabel}
           </button>
         )}
 

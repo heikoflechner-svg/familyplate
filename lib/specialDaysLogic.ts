@@ -1,6 +1,8 @@
 import { supabase, getFamilyId } from './supabase'
-import type { BesondererTag, BesondererTagMahlzeit, BesondererGang, Chef, Rezept, RezeptbuchEntry, FamilyMember, GangTyp } from './state'
-import { getRecipeForDish, isFullRecipe } from './mealLogic'
+import type { BesondererTag, BesondererTagMahlzeit, BesondererGang, BesondererGast, Chef, Rezept, RezeptbuchEntry, FamilyMember, GangTyp } from './state'
+import { getRecipeForDish, isFullRecipe, rescaleRecipeLocally } from './mealLogic'
+import { checkAllergens } from './allergenCheck'
+import { fixAllergenPairQuantities } from './allergenUtils'
 
 export async function loadSpecialDays(): Promise<BesondererTag[]> {
   const { data, error } = await supabase
@@ -85,6 +87,38 @@ export function buildDefaultMahlzeiten(memberIds: Chef[]): BesondererTagMahlzeit
     { typ: 'Mittag', aktiv: true, anwesend: memberIds, gaeste: [], gaenge: buildGaenge('Mittag') },
     { typ: 'Abend', aktiv: true, anwesend: memberIds, gaeste: [], gaenge: buildGaenge('Abend') },
   ]
+}
+
+/** Hilfsfunktion: anwesende Familie + Gäste als Allergen-Liste aufbauen */
+export function buildPresentMembersForMahlzeit(
+  mahlzeit: { anwesend: Chef[]; gaeste: BesondererGast[] },
+  members: FamilyMember[],
+): { name: string; allergien: string[] }[] {
+  const familyPersons = mahlzeit.anwesend
+    .map(id => members.find(m => m.id === id))
+    .filter((m): m is FamilyMember => !!m)
+    .map(m => ({ name: m.name, allergien: m.allergien }))
+  const guestPersons = mahlzeit.gaeste.map((g, i) => ({
+    name: g.name?.trim() || `Gast ${i + 1}`,
+    allergien: g.allergien,
+  }))
+  return [...familyPersons, ...guestPersons]
+}
+
+/** Skaliert ein Rezept auf neue Personenzahl und prüft Allergene ohne KI.
+ *  Gibt ungelöste Personennamen zurück → Hinweis „⚠️ Nicht angepasst für …" */
+export function adaptRezeptForPersons(
+  recipe: Rezept,
+  personCount: number,
+  presentMembers: { name: string; allergien: string[] }[],
+): { recipe: Rezept; unresolvedPersons: string[] } {
+  const scaled = rescaleRecipeLocally(recipe, personCount)
+  const { zutaten: fixedZutaten } = fixAllergenPairQuantities(scaled.zutaten, personCount)
+  const fixedRecipe: Rezept = { ...scaled, zutaten: fixedZutaten, personenAnzahl: personCount }
+  const allergenPersons = presentMembers.filter(m => m.allergien.length > 0)
+  const issues = allergenPersons.length > 0 ? checkAllergens(fixedRecipe, allergenPersons) : []
+  const unresolvedPersons = [...new Set(issues.map(i => i.person))]
+  return { recipe: fixedRecipe, unresolvedPersons }
 }
 
 export const GANG_LABEL: Record<GangTyp, string> = {

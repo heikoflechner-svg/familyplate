@@ -138,6 +138,24 @@ export default function BesondererTagGang({
         </div>
       )}
 
+      {/* Allergen-Hinweis: Personen ohne KI-Anpassung */}
+      {gang.aktiv && gang.allergenHinweis && gang.allergenHinweis.length > 0 && (
+        <div style={{ marginTop: 6 }}>
+          {canEdit ? (
+            <button
+              onClick={() => setShowAnpassen(true)}
+              style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', fontSize: 11, color: '#D97706', textAlign: 'left', display: 'block' }}
+            >
+              ⚠️ Nicht angepasst für {gang.allergenHinweis.join(', ')} – ✏️ Anpassen
+            </button>
+          ) : (
+            <span style={{ fontSize: 11, color: '#D97706', display: 'block' }}>
+              ⚠️ Nicht angepasst für {gang.allergenHinweis.join(', ')}
+            </span>
+          )}
+        </div>
+      )}
+
       {/* Hinweis: kein Koch gesetzt */}
       {gang.aktiv && !gang.chef && (
         <div style={{ fontSize: 11, color: '#9CA3AF', marginTop: 5 }}>

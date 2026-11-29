@@ -255,6 +255,7 @@ export interface BesondererGang {
   id: string
   typ: GangTyp
   aktiv: boolean
+  allergenHinweis?: string[]  // Personennamen, die ohne KI nicht angepasst werden konnten
   gericht?: string
   emoji?: string
   chef?: Chef
