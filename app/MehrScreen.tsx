@@ -4,6 +4,7 @@ import type { Chef, FamilyMember, ChangeProposal, WeekPlanEntry, NextWeekData, T
 import type { DishRating } from '../lib/dishRatingsLogic'
 import { buildMemberCfg, DEFAULT_MEMBERS } from '../lib/familyLogic'
 import { getNextMondayIso, loadWeekHistory } from '../lib/mealLogic'
+import type { WochenwechselProbeErgebnis } from '../lib/mealLogic'
 import { deleteSpecialDay } from '../lib/specialDaysLogic'
 import { supabase } from '../lib/supabase'
 import RezeptbuchScreen from './RezeptbuchScreen'
@@ -84,6 +85,7 @@ interface Props {
   onSpecialDaysChange?: (tags: BesondererTag[]) => void
   freezerItems?: FreezerItem[]
   pantryItems?: PantryItem[]
+  onWochenwechselProbelauf?: () => Promise<WochenwechselProbeErgebnis>
 }
 
 export default function MehrScreen({
@@ -109,6 +111,7 @@ export default function MehrScreen({
   onSpecialDaysChange,
   freezerItems = [],
   pantryItems = [],
+  onWochenwechselProbelauf,
 }: Props) {
   const [view, setView] = useState<View>('overview')
   const [activeSpecialDay, setActiveSpecialDay] = useState<BesondererTag | null>(null)
@@ -144,6 +147,8 @@ export default function MehrScreen({
   const [pushTestMsg, setPushTestMsg] = useState<string | null>(null)
   const [pushTestReminderSending, setPushTestReminderSending] = useState<'vortag' | 'kochtag' | 'wochenchef' | null>(null)
   const [testReminderMsg, setTestReminderMsg] = useState<string | null>(null)
+  const [probeRunning, setProbeRunning] = useState(false)
+  const [probeResult, setProbeResult] = useState<WochenwechselProbeErgebnis | null>(null)
   const [pushIsIos, setPushIsIos] = useState(false)
   const [pushIsStandalone, setPushIsStandalone] = useState(false)
   const [swDiagVersion, setSwDiagVersion] = useState<string | null>(null)
@@ -1601,6 +1606,66 @@ export default function MehrScreen({
                 >
                   Nochmal versuchen
                 </button>
+              )}
+            </div>
+          )}
+
+          {/* ── Wochenwechsel-Probelauf (nur Organisator) ─────────────────── */}
+          {isOwner && onWochenwechselProbelauf && (
+            <div style={{ marginTop: 20, borderTop: '1px solid #f0f0f0', paddingTop: 16 }}>
+              <div style={{ fontSize: 11, color: '#888', marginBottom: 8 }}>Wochenwechsel-Diagnose (schreibt nichts):</div>
+              <button
+                onClick={async () => {
+                  setProbeRunning(true)
+                  setProbeResult(null)
+                  try {
+                    const r = await onWochenwechselProbelauf()
+                    setProbeResult(r)
+                    console.info('[activateNextWeek-probe]', r)
+                  } finally {
+                    setProbeRunning(false)
+                  }
+                }}
+                disabled={probeRunning}
+                style={{
+                  width: '100%', padding: '10px 12px', borderRadius: 12,
+                  border: '1px solid #E5E7EB', cursor: probeRunning ? 'default' : 'pointer',
+                  fontSize: 13, fontWeight: 600,
+                  background: probeRunning ? '#F9FAFB' : '#fff',
+                  color: probeRunning ? '#aaa' : '#0F6E56',
+                }}
+              >
+                {probeRunning ? 'Prüfe…' : '🔍 Wochenwechsel-Probelauf'}
+              </button>
+              {probeResult && (
+                <div style={{ marginTop: 10, background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: '10px 12px', fontSize: 12, lineHeight: 1.7 }}>
+                  {probeResult.status === 'kein-wechsel-nötig' && (
+                    <div style={{ color: '#065F46', fontWeight: 600 }}>
+                      Kein Wechsel nötig – aktuelle Woche ist bereits {probeResult.von ?? '?'}.
+                    </div>
+                  )}
+                  {probeResult.status === 'würde-wechseln' && (
+                    <>
+                      <div style={{ color: '#065F46', fontWeight: 600 }}>
+                        Würde wechseln: {probeResult.von} → {probeResult.nach}
+                      </div>
+                      <div style={{ color: '#374151', marginTop: 4 }}>
+                        {probeResult.gerichte} Gerichte · {probeResult.rezepte} Rezepte · {probeResult.artikel} Artikel
+                      </div>
+                      <div style={{ color: '#6B7280', fontSize: 11, marginTop: 2 }}>
+                        Guards: ok · Sicherung in week_history: würde versucht
+                      </div>
+                    </>
+                  )}
+                  {(probeResult.status === 'abbruch-daten-fehlen' || probeResult.status === 'abbruch-plan-leer') && (
+                    <div style={{ color: '#991B1B', fontWeight: 600 }}>
+                      Abbruch: {probeResult.grund ?? probeResult.status}
+                    </div>
+                  )}
+                  {probeResult.status === 'fehler' && (
+                    <div style={{ color: '#991B1B' }}>Fehler: {probeResult.grund}</div>
+                  )}
+                </div>
               )}
             </div>
           )}

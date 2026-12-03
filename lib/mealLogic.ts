@@ -118,7 +118,53 @@ export async function saveNextWeekData(weekStart: string, data: NextWeekData): P
   }
 }
 
-export async function activateNextWeek(): Promise<{ weekStart: string | null; nextWeekData: NextWeekData | null }> {
+// Ergebnis-Typ für den schreibfreien Probelauf
+export type WochenwechselProbeErgebnis = {
+  status: 'würde-wechseln' | 'kein-wechsel-nötig' | 'abbruch-daten-fehlen' | 'abbruch-plan-leer' | 'fehler'
+  von?: string
+  nach?: string
+  gerichte: number
+  rezepte: number
+  artikel: number
+  grund?: string
+}
+
+export async function dryRunActivateNextWeek(): Promise<WochenwechselProbeErgebnis> {
+  try {
+    const { data: existing } = await supabase
+      .from('week_plans')
+      .select('id, next_week_start, next_week_data, week_start')
+      .eq('family_id', getFamilyId())
+      .limit(1)
+      .single()
+    if (!existing?.id) return { status: 'fehler', grund: 'Kein Wochenplan in DB', gerichte: 0, rezepte: 0, artikel: 0 }
+    const currentMonday = getMondayIso()
+    const weekStart = existing.week_start as string | null
+    const nextStart = existing.next_week_start as string | null
+    const nextData = existing.next_week_data as NextWeekData | null
+    if (!weekStart || weekStart >= currentMonday) {
+      return { status: 'kein-wechsel-nötig', von: weekStart ?? undefined, nach: currentMonday, gerichte: 0, rezepte: 0, artikel: 0 }
+    }
+    if (nextStart && !nextData) {
+      return { status: 'abbruch-daten-fehlen', von: weekStart, nach: nextStart, grund: 'next_week_start gesetzt, aber next_week_data null', gerichte: 0, rezepte: 0, artikel: 0 }
+    }
+    if (nextData?.planConfirmed && (!nextData.plan || nextData.plan.length === 0)) {
+      return { status: 'abbruch-plan-leer', von: weekStart, nach: nextStart ?? currentMonday, grund: 'planConfirmed true aber plan leer', gerichte: 0, rezepte: 0, artikel: 0 }
+    }
+    return {
+      status: 'würde-wechseln',
+      von: weekStart,
+      nach: nextStart ?? currentMonday,
+      gerichte: nextData?.plan?.length ?? 0,
+      rezepte: Object.keys(nextData?.mealsData ?? {}).length,
+      artikel: nextData?.shoppingList?.length ?? 0,
+    }
+  } catch (err) {
+    return { status: 'fehler', grund: String(err), gerichte: 0, rezepte: 0, artikel: 0 }
+  }
+}
+
+export async function activateNextWeek(): Promise<{ weekStart: string | null; nextWeekData: NextWeekData | null; aborted?: string }> {
   const { data: existing } = await supabase
     .from('week_plans')
     .select('id, next_week_start, next_week_data, shopping_list, plan_data, meals_data, attendance, week_start, wochenchef, proposals')
@@ -130,11 +176,34 @@ export async function activateNextWeek(): Promise<{ weekStart: string | null; ne
 
   const nextStart = existing.next_week_start as string | null
   const nextData = existing.next_week_data as NextWeekData | null
+  const oldWeekStart = existing.week_start as string | null
+  const ua = typeof navigator !== 'undefined' ? navigator.userAgent.slice(0, 80) : 'server'
+
+  // ── Guard B: Festgemachten NW-Plan nie stillschweigend verwerfen ─────────
+  if (nextStart && !nextData) {
+    console.error('[activateNextWeek] ABBRUCH: next_week_start gesetzt aber next_week_data null',
+      { nextStart, oldWeekStart, ua, ts: new Date().toISOString() })
+    return { weekStart: null, nextWeekData: null, aborted: 'Wochenwechsel abgebrochen – bitte Heiko melden (next_week_data fehlt)' }
+  }
+  if (nextData?.planConfirmed && (!nextData.plan || nextData.plan.length === 0)) {
+    console.error('[activateNextWeek] ABBRUCH: planConfirmed true aber plan leer',
+      { nextStart, oldWeekStart, ua, ts: new Date().toISOString() })
+    return { weekStart: null, nextWeekData: null, aborted: 'Wochenwechsel abgebrochen – bitte Heiko melden (Plan bestätigt aber leer)' }
+  }
+
+  // ── Logging D (vorher) ───────────────────────────────────────────────────
+  console.info('[activateNextWeek] start',
+    'von', oldWeekStart, '→', nextStart ?? getMondayIso(),
+    `Gerichte: ${nextData?.plan?.length ?? 0}`,
+    `Rezepte: ${Object.keys(nextData?.mealsData ?? {}).length}`,
+    `Artikel: ${nextData?.shoppingList?.length ?? 0}`,
+    ua, new Date().toISOString()
+  )
 
   // ── Laufende Woche archivieren (vor dem Überschreiben) ───────────────────
   const currentPlanData = Array.isArray(existing.plan_data) ? existing.plan_data : []
   if (currentPlanData.length > 0) {
-    const archiveWeekStart = (existing.week_start as string | null) ?? getMondayIso()
+    const archiveWeekStart = oldWeekStart ?? getMondayIso()
     try {
       await supabase.from('week_history').upsert({
         family_id: getFamilyId(),
@@ -145,11 +214,29 @@ export async function activateNextWeek(): Promise<{ weekStart: string | null; ne
         attendance: existing.attendance ?? null,
       }, { onConflict: 'family_id,week_start' })
     } catch (archiveErr) {
-      console.error('week_history archivieren fehlgeschlagen (nicht kritisch):', archiveErr)
+      console.error('[activateNextWeek] week_history Archivierung fehlgeschlagen (nicht kritisch):', archiveErr)
     }
   }
 
-  // Carry over manual undone items from old list into new week (Punkt 1)
+  // ── Sicherheitsnetz C: NW-Plan vor dem Löschen in week_history sichern ───
+  // Voraussetzung: UNIQUE(family_id, week_start) auf week_history muss existieren.
+  // SQL falls nicht vorhanden: ALTER TABLE week_history ADD CONSTRAINT uq_week_history_family_week UNIQUE (family_id, week_start);
+  if (nextStart && nextData?.plan?.length) {
+    try {
+      await supabase.from('week_history').upsert({
+        family_id: getFamilyId(),
+        week_start: nextStart,
+        wochenchef: nextData.wochenchef ?? '',
+        plan: nextData.plan,
+        meals_data: nextData.mealsData ?? {},
+        attendance: nextData.attendance ?? null,
+      }, { onConflict: 'family_id,week_start' })
+    } catch (backupErr) {
+      console.error('[activateNextWeek] NW-Sicherung fehlgeschlagen (nicht kritisch):', backupErr)
+    }
+  }
+
+  // Carry over manual undone items from old list into new week
   const oldList = Array.isArray(existing.shopping_list) ? (existing.shopping_list as ShoppingItem[]) : []
   const carryOver: ShoppingItem[] = oldList
     .filter(i => !i.erledigt && !i.gericht)
@@ -159,7 +246,11 @@ export async function activateNextWeek(): Promise<{ weekStart: string | null; ne
 
   // isDraft: Entwurf nicht als bestätigten Plan übernehmen – nur Wochenbeginn und Basisdaten setzen
   const promotePlan = !nextData?.isDraft
-  const { error: updateError } = await supabase.from('week_plans').update({
+
+  // ── Guard A: Bedingtes UPDATE – nur wenn week_start noch der alte Wert ist ─
+  // Verhindert Lost-Write wenn zwei Tabs/Geräte activateNextWeek() parallel aufrufen.
+  // .select('id') liefert die aktualisierten Zeilen zurück; leeres Array = anderer Tab war schneller.
+  const updatePayload = {
     week_start: nextStart ?? getMondayIso(),
     wochenchef: nextData?.wochenchef ?? '',
     plan_data: promotePlan ? (nextData?.plan ?? []) : [],
@@ -178,9 +269,25 @@ export async function activateNextWeek(): Promise<{ weekStart: string | null; ne
     next_week_start: null,
     next_week_data: null,
     updated_at: new Date().toISOString(),
-  }).eq('id', existing.id)
+  }
+  const baseQuery = supabase.from('week_plans').update(updatePayload).eq('id', existing.id)
+  const guardedQuery = oldWeekStart ? baseQuery.eq('week_start', oldWeekStart) : baseQuery
+  const { data: updatedRows, error: updateError } = await guardedQuery.select('id')
 
   if (updateError) throw new Error(`activateNextWeek fehlgeschlagen: ${updateError.message}`)
+
+  if (!updatedRows?.length) {
+    console.info('[activateNextWeek] anderer Tab war schneller – kein Schreiben', ua, new Date().toISOString())
+    return { weekStart: null, nextWeekData: null }
+  }
+
+  console.info('[activateNextWeek] gewechselt',
+    'von', oldWeekStart, '→', nextStart ?? getMondayIso(),
+    `Gerichte: ${nextData?.plan?.length ?? 0}`,
+    `Rezepte: ${Object.keys(nextData?.mealsData ?? {}).length}`,
+    `Artikel: ${nextData?.shoppingList?.length ?? 0}`,
+    ua, new Date().toISOString()
+  )
 
   return { weekStart: nextStart, nextWeekData: nextData }
 }

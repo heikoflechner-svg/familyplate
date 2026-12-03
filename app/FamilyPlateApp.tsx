@@ -1,6 +1,7 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
-import { loadWeekPlan, saveWeekPlan, saveAttendance, saveShoppingList, saveProposals, saveWochenchef, savePlanConfirmed, saveShopDone, saveShoppingDays, saveShoppingPersons, loadLastDishes, getMondayIso, getNextMondayIso, saveWeekStart, loadNextWeekData, saveNextWeekData, activateNextWeek, buildDefaultAttendance, getPersonCountForSlot, getMissingPlanEntries, ensureMissingRecipes, repairStubSlots, saveMealsDataOnly } from '../lib/mealLogic'
+import { loadWeekPlan, saveWeekPlan, saveAttendance, saveShoppingList, saveProposals, saveWochenchef, savePlanConfirmed, saveShopDone, saveShoppingDays, saveShoppingPersons, loadLastDishes, getMondayIso, getNextMondayIso, saveWeekStart, loadNextWeekData, saveNextWeekData, activateNextWeek, buildDefaultAttendance, getPersonCountForSlot, getMissingPlanEntries, ensureMissingRecipes, repairStubSlots, saveMealsDataOnly, dryRunActivateNextWeek } from '../lib/mealLogic'
+import type { WochenwechselProbeErgebnis } from '../lib/mealLogic'
 import { migrateMealsDataAddSlotKeys, getMeal, mealsKey, isFullRecipe } from '../lib/mealsDataUtils'
 import { loadFreezerItems, loadPantryItems, getFreezerListString, getPantryListString } from '../lib/freezerLogic'
 import { loadFamilyProfile, saveFamilyProfile, saveShoppingConfig, applyChefStats, incrementWochenchefStat, DEFAULT_MEMBERS, buildFamilyPrompt } from '../lib/familyLogic'
@@ -72,6 +73,7 @@ export default function FamilyPlateApp() {
   const [profileLoadError, setProfileLoadError] = useState(false)
   const [loadTrigger, setLoadTrigger] = useState(0)
   const [recoveryError, setRecoveryError] = useState<string | null>(null)
+  const [wochenwechselAbbruch, setWochenwechselAbbruch] = useState<string | null>(null)
   const [isOffline, setIsOffline] = useState(false)
   const [offlineCachedAt, setOfflineCachedAt] = useState<string | null>(null)
   const [syncDone, setSyncDone] = useState(false)
@@ -192,37 +194,42 @@ export default function FamilyPlateApp() {
 
       // Auto-activate next week when the stored weekStart is from a past week
       if (loaded.weekStart && loaded.weekStart < getMondayIso()) {
-        const { nextWeekData: activatedNwd } = await activateNextWeek()
-        // Entwurf in localStorage retten → wird in WocheScreen als pendingPlan wiederhergestellt
-        if (activatedNwd?.isDraft === true && activatedNwd.plan?.length) {
-          try {
-            localStorage.setItem('fp_pendingPlan', JSON.stringify(activatedNwd.plan))
-            localStorage.setItem('fp_pendingPlanMeals', JSON.stringify(activatedNwd.mealsData ?? {}))
-          } catch {}
-        }
-        if (latestProfile && loaded.wochenchef && (latestProfile.members ?? []).some(m => m.id === loaded.wochenchef)) {
-          const inc = await incrementWochenchefStat(loaded.wochenchef as Chef, loaded.weekStart, latestProfile).catch(() => null)
-          if (inc) latestProfile = inc
-        }
-        const [reloaded, nwReloaded] = await Promise.all([loadWeekPlan(), loadNextWeekData()])
-        planData = reloaded
-        nwData = nwReloaded
-        const memberList = latestProfile?.members ?? []
-        if (memberList.length > 0 && !memberList.some(m => m.id === planData.wochenchef)) {
-          const prevChef = loaded.wochenchef
-          const ownerKuerzel = memberSts.find(s => s.role === 'owner')?.kuerzel
-          const eligibleList = memberSts.length > 0
-            ? memberList.filter(m => { const s = memberSts.find(x => x.kuerzel === m.id); return !!(s?.isLinked && s.role !== 'parent') })
-            : []
-          const candidateList = eligibleList.length > 0
-            ? eligibleList
-            : (ownerKuerzel ? memberList.filter(m => m.id === ownerKuerzel) : memberList)
-          const fallback = ([...candidateList]
-            .sort((a, b) => (a.wochenchefStat?.count ?? 0) - (b.wochenchefStat?.count ?? 0))
-            .find(m => m.id !== prevChef) ?? candidateList[0])?.id as Chef | undefined
-          if (fallback) {
-            await saveWochenchef(fallback)
-            planData = { ...planData, wochenchef: fallback }
+        const { nextWeekData: activatedNwd, aborted: wechselAbbruch } = await activateNextWeek()
+        if (wechselAbbruch) {
+          setWochenwechselAbbruch(wechselAbbruch)
+          // Daten bleiben unverändert; App lädt weiter mit dem aktuellen DB-Stand
+        } else {
+          // Entwurf in localStorage retten → wird in WocheScreen als pendingPlan wiederhergestellt
+          if (activatedNwd?.isDraft === true && activatedNwd.plan?.length) {
+            try {
+              localStorage.setItem('fp_pendingPlan', JSON.stringify(activatedNwd.plan))
+              localStorage.setItem('fp_pendingPlanMeals', JSON.stringify(activatedNwd.mealsData ?? {}))
+            } catch {}
+          }
+          if (latestProfile && loaded.wochenchef && (latestProfile.members ?? []).some(m => m.id === loaded.wochenchef)) {
+            const inc = await incrementWochenchefStat(loaded.wochenchef as Chef, loaded.weekStart, latestProfile).catch(() => null)
+            if (inc) latestProfile = inc
+          }
+          const [reloaded, nwReloaded] = await Promise.all([loadWeekPlan(), loadNextWeekData()])
+          planData = reloaded
+          nwData = nwReloaded
+          const memberList = latestProfile?.members ?? []
+          if (memberList.length > 0 && !memberList.some(m => m.id === planData.wochenchef)) {
+            const prevChef = loaded.wochenchef
+            const ownerKuerzel = memberSts.find(s => s.role === 'owner')?.kuerzel
+            const eligibleList = memberSts.length > 0
+              ? memberList.filter(m => { const s = memberSts.find(x => x.kuerzel === m.id); return !!(s?.isLinked && s.role !== 'parent') })
+              : []
+            const candidateList = eligibleList.length > 0
+              ? eligibleList
+              : (ownerKuerzel ? memberList.filter(m => m.id === ownerKuerzel) : memberList)
+            const fallback = ([...candidateList]
+              .sort((a, b) => (a.wochenchefStat?.count ?? 0) - (b.wochenchefStat?.count ?? 0))
+              .find(m => m.id !== prevChef) ?? candidateList[0])?.id as Chef | undefined
+            if (fallback) {
+              await saveWochenchef(fallback)
+              planData = { ...planData, wochenchef: fallback }
+            }
           }
         }
       }
@@ -969,6 +976,11 @@ export default function FamilyPlateApp() {
 
   async function handleNextWeekDataChange(data: Partial<NextWeekData>, nextMonday: string) {
     const current = nextWeekDataRef.current
+    // Guard: nie einen bestätigten Plan mit plan=[] aus einem partiellen Update überschreiben
+    if (current?.planConfirmed && current.plan?.length && 'plan' in data && !data.plan?.length) {
+      console.warn('[handleNextWeekDataChange] SKIP: würde bestätigten Plan löschen', Object.keys(data))
+      return
+    }
     const merged: NextWeekData = { wishes: [], ...current, ...data, wochenchef: data.wochenchef ?? current?.wochenchef ?? activeWochenchef }
     console.info('[saveNW]', Object.keys(data).join(','), 'confirmed:', merged.planConfirmed, 'draft:', merged.isDraft, new Date().toISOString())
     setNextWeekData(merged)
@@ -977,7 +989,11 @@ export default function FamilyPlateApp() {
   }
 
   async function handleActivateNextWeek() {
-    const { weekStart: newWs, nextWeekData: nwd } = await activateNextWeek()
+    const { weekStart: newWs, nextWeekData: nwd, aborted: wechselAbbruch } = await activateNextWeek()
+    if (wechselAbbruch) {
+      setWochenwechselAbbruch(wechselAbbruch)
+      return
+    }
     // Entwurf in localStorage retten → wird in WocheScreen als pendingPlan wiederhergestellt
     if (nwd?.isDraft === true && nwd.plan?.length) {
       try {
@@ -1113,6 +1129,17 @@ export default function FamilyPlateApp() {
             style={{ flexShrink: 0, padding: '4px 10px', background: '#991B1B', color: 'white', border: 'none', borderRadius: 8, fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
           >
             Nochmal versuchen
+          </button>
+        </div>
+      )}
+      {wochenwechselAbbruch && (
+        <div style={{ background: '#FFFBEB', borderBottom: '1px solid #FDE68A', padding: '8px 14px', fontSize: 12, color: '#92400E', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+          <span>⚠️ {wochenwechselAbbruch}</span>
+          <button
+            onClick={() => setWochenwechselAbbruch(null)}
+            style={{ flexShrink: 0, padding: '4px 10px', background: '#92400E', color: 'white', border: 'none', borderRadius: 8, fontSize: 11, fontWeight: 600, cursor: 'pointer' }}
+          >
+            OK
           </button>
         </div>
       )}
@@ -1304,6 +1331,7 @@ export default function FamilyPlateApp() {
             onSpecialDaysChange={setSpecialDays}
             freezerItems={freezerItems}
             pantryItems={pantryItems}
+            onWochenwechselProbelauf={dryRunActivateNextWeek}
           />
         )}
       </div>
