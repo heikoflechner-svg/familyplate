@@ -120,47 +120,74 @@ export async function saveNextWeekData(weekStart: string, data: NextWeekData): P
 
 // Ergebnis-Typ für den schreibfreien Probelauf
 export type WochenwechselProbeErgebnis = {
-  status: 'würde-wechseln' | 'kein-wechsel-nötig' | 'abbruch-daten-fehlen' | 'abbruch-plan-leer' | 'fehler'
+  status: 'würde-wechseln' | 'nw-nicht-geplant' | 'abbruch-daten-fehlen' | 'abbruch-plan-leer' | 'fehler'
   von?: string
   nach?: string
+  nextMondayFormatted?: string  // z.B. "Mo 07.12."
   gerichte: number
   rezepte: number
   artikel: number
+  carryOver: number  // offene manuelle Artikel der laufenden Woche
   grund?: string
 }
 
+// Simuliert IMMER den nächsten Wochenwechsel (unabhängig vom aktuellen Datum).
+// Schreibt nichts in die DB.
 export async function dryRunActivateNextWeek(): Promise<WochenwechselProbeErgebnis> {
   try {
     const { data: existing } = await supabase
       .from('week_plans')
-      .select('id, next_week_start, next_week_data, week_start')
+      .select('id, next_week_start, next_week_data, week_start, shopping_list')
       .eq('family_id', getFamilyId())
       .limit(1)
       .single()
-    if (!existing?.id) return { status: 'fehler', grund: 'Kein Wochenplan in DB', gerichte: 0, rezepte: 0, artikel: 0 }
-    const currentMonday = getMondayIso()
+    if (!existing?.id) return { status: 'fehler', grund: 'Kein Wochenplan in DB', gerichte: 0, rezepte: 0, artikel: 0, carryOver: 0 }
+
     const weekStart = existing.week_start as string | null
     const nextStart = existing.next_week_start as string | null
     const nextData = existing.next_week_data as NextWeekData | null
-    if (!weekStart || weekStart >= currentMonday) {
-      return { status: 'kein-wechsel-nötig', von: weekStart ?? undefined, nach: currentMonday, gerichte: 0, rezepte: 0, artikel: 0 }
-    }
+    const shoppingList = Array.isArray(existing.shopping_list) ? (existing.shopping_list as ShoppingItem[]) : []
+
+    // Ziel: immer der nächste Montag simulieren
+    const targetMonday = nextStart ?? getNextMondayIso()
+    const d = new Date(targetMonday + 'T00:00:00')
+    const nextMondayFormatted = `Mo ${String(d.getDate()).padStart(2, '0')}.${String(d.getMonth() + 1).padStart(2, '0')}.`
+
+    // Carry-over: undone manual items without gericht
+    const carryOver = shoppingList.filter(i => !i.erledigt && !i.gericht).length
+
+    // Guard B: dieselben Prüfungen wie activateNextWeek
     if (nextStart && !nextData) {
-      return { status: 'abbruch-daten-fehlen', von: weekStart, nach: nextStart, grund: 'next_week_start gesetzt, aber next_week_data null', gerichte: 0, rezepte: 0, artikel: 0 }
+      return { status: 'abbruch-daten-fehlen', von: weekStart ?? undefined, nach: targetMonday, nextMondayFormatted, grund: 'next_week_start gesetzt, aber next_week_data null', gerichte: 0, rezepte: 0, artikel: 0, carryOver }
     }
     if (nextData?.planConfirmed && (!nextData.plan || nextData.plan.length === 0)) {
-      return { status: 'abbruch-plan-leer', von: weekStart, nach: nextStart ?? currentMonday, grund: 'planConfirmed true aber plan leer', gerichte: 0, rezepte: 0, artikel: 0 }
+      return { status: 'abbruch-plan-leer', von: weekStart ?? undefined, nach: targetMonday, nextMondayFormatted, grund: 'planConfirmed true aber plan leer', gerichte: 0, rezepte: 0, artikel: 0, carryOver }
     }
+
+    if (!nextData) {
+      return { status: 'nw-nicht-geplant', von: weekStart ?? undefined, nach: targetMonday, nextMondayFormatted, gerichte: 0, rezepte: 0, artikel: 0, carryOver }
+    }
+
+    console.info('[activateNextWeek-probe]',
+      'von', weekStart, '→', targetMonday,
+      `Gerichte: ${nextData.plan?.length ?? 0}`,
+      `Rezepte: ${Object.keys(nextData.mealsData ?? {}).length}`,
+      `Artikel: ${nextData.shoppingList?.length ?? 0}`,
+      `carryOver: ${carryOver}`
+    )
+
     return {
       status: 'würde-wechseln',
-      von: weekStart,
-      nach: nextStart ?? currentMonday,
-      gerichte: nextData?.plan?.length ?? 0,
-      rezepte: Object.keys(nextData?.mealsData ?? {}).length,
-      artikel: nextData?.shoppingList?.length ?? 0,
+      von: weekStart ?? undefined,
+      nach: targetMonday,
+      nextMondayFormatted,
+      gerichte: nextData.plan?.length ?? 0,
+      rezepte: Object.keys(nextData.mealsData ?? {}).length,
+      artikel: nextData.shoppingList?.length ?? 0,
+      carryOver,
     }
   } catch (err) {
-    return { status: 'fehler', grund: String(err), gerichte: 0, rezepte: 0, artikel: 0 }
+    return { status: 'fehler', grund: String(err), gerichte: 0, rezepte: 0, artikel: 0, carryOver: 0 }
   }
 }
 

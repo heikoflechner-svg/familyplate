@@ -1638,32 +1638,37 @@ export default function MehrScreen({
                 {probeRunning ? 'Prüfe…' : '🔍 Wochenwechsel-Probelauf'}
               </button>
               {probeResult && (
-                <div style={{ marginTop: 10, background: '#F9FAFB', border: '1px solid #E5E7EB', borderRadius: 10, padding: '10px 12px', fontSize: 12, lineHeight: 1.7 }}>
-                  {probeResult.status === 'kein-wechsel-nötig' && (
-                    <div style={{ color: '#065F46', fontWeight: 600 }}>
-                      Kein Wechsel nötig – aktuelle Woche ist bereits {probeResult.von ?? '?'}.
-                    </div>
-                  )}
+                <div style={{ marginTop: 10, borderRadius: 10, padding: '10px 12px', fontSize: 12, lineHeight: 1.7,
+                  background: (probeResult.status === 'abbruch-daten-fehlen' || probeResult.status === 'abbruch-plan-leer' || probeResult.status === 'fehler') ? '#FEF2F2' : '#F9FAFB',
+                  border: `1px solid ${(probeResult.status === 'abbruch-daten-fehlen' || probeResult.status === 'abbruch-plan-leer' || probeResult.status === 'fehler') ? '#FECACA' : '#E5E7EB'}`,
+                }}>
                   {probeResult.status === 'würde-wechseln' && (
                     <>
-                      <div style={{ color: '#065F46', fontWeight: 600 }}>
-                        Würde wechseln: {probeResult.von} → {probeResult.nach}
+                      <div style={{ color: '#065F46', fontWeight: 700 }}>
+                        Nächster Wochenwechsel {probeResult.nextMondayFormatted}: würde {probeResult.von} → {probeResult.nach} wechseln.
                       </div>
                       <div style={{ color: '#374151', marginTop: 4 }}>
-                        {probeResult.gerichte} Gerichte · {probeResult.rezepte} Rezepte · {probeResult.artikel} Artikel
+                        Übernahme: {probeResult.gerichte} Gerichte · {probeResult.rezepte} Rezepte · {probeResult.artikel} Artikel
+                        {probeResult.carryOver > 0 && ` (+ ${probeResult.carryOver} offene manuelle Artikel der laufenden Woche)`}
                       </div>
                       <div style={{ color: '#6B7280', fontSize: 11, marginTop: 2 }}>
-                        Guards: ok · Sicherung in week_history: würde versucht
+                        Sicherung in week_history: würde angelegt · Guards: ok
                       </div>
                     </>
                   )}
+                  {probeResult.status === 'nw-nicht-geplant' && (
+                    <div style={{ color: '#92400E' }}>
+                      Nächste Woche ({probeResult.nextMondayFormatted}) ist noch nicht geplant – Wechsel würde eine leere Woche starten.
+                      {probeResult.carryOver > 0 && ` (${probeResult.carryOver} offene manuelle Artikel würden übernommen)`}
+                    </div>
+                  )}
                   {(probeResult.status === 'abbruch-daten-fehlen' || probeResult.status === 'abbruch-plan-leer') && (
-                    <div style={{ color: '#991B1B', fontWeight: 600 }}>
-                      Abbruch: {probeResult.grund ?? probeResult.status}
+                    <div style={{ color: '#991B1B', fontWeight: 700 }}>
+                      Guard würde Wechsel abbrechen: {probeResult.grund ?? probeResult.status}
                     </div>
                   )}
                   {probeResult.status === 'fehler' && (
-                    <div style={{ color: '#991B1B' }}>Fehler: {probeResult.grund}</div>
+                    <div style={{ color: '#991B1B', fontWeight: 600 }}>Fehler: {probeResult.grund}</div>
                   )}
                 </div>
               )}
